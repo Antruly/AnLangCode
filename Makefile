@@ -519,6 +519,10 @@ native-module-import-test: all
 	@$(MAKE) SANITIZE=1 build-san/anlangc
 	python3 tests/native_module_import_smoke.py
 
+native-module-abi-dep-test: all
+	@$(MAKE) SANITIZE=1 build-san/anlangc
+	python3 tests/native_module_abi_dep_smoke.py
+
 anla-cli-test: all
 	@$(MAKE) SANITIZE=1 build-san/anlangc
 	python3 tests/anla_cli_smoke.py

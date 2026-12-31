@@ -181,6 +181,22 @@ anl_status anl_dual_meta_format(anl_arena *arena, const anl_dual_meta *meta,
                    meta->contract_hash, meta->codegen_hash);
   if (n <= 0 || (size_t)n >= sizeof line) return ANL_ERR_FORMAT;
   if (!anl_buf_append(out, line, (size_t)n)) return ANL_ERR_OOM;
+  for (size_t i = 0; i < meta->dep_count; ++i) {
+    const anl_dual_dep *d = meta->deps != NULL ? &meta->deps[i] : NULL;
+    if (d == NULL || d->module_id == NULL || d->contract_hash == NULL ||
+        d->codegen_hash == NULL) {
+      return ANL_ERR_INVALID_ARGUMENT;
+    }
+    if (!anl_buf_append(out, "dep=", 4u) ||
+        !anl_buf_append(out, d->module_id, strlen(d->module_id)) ||
+        !anl_buf_append(out, ":", 1u) ||
+        !anl_buf_append(out, d->contract_hash, strlen(d->contract_hash)) ||
+        !anl_buf_append(out, ":", 1u) ||
+        !anl_buf_append(out, d->codegen_hash, strlen(d->codegen_hash)) ||
+        !anl_buf_append_byte(out, (unsigned char)'\n')) {
+      return ANL_ERR_OOM;
+    }
+  }
   for (size_t i = 0; i < meta->export_count; ++i) {
     const char *name = meta->exports != NULL ? meta->exports[i] : NULL;
     if (name == NULL) return ANL_ERR_INVALID_ARGUMENT;
@@ -235,6 +251,10 @@ anl_status anl_dual_meta_parse(anl_arena *arena, const char *text, size_t len,
   const char **export_data = NULL;
   size_t *export_lens = NULL;
   size_t export_count = 0, export_cap = 0;
+  const char **dep_modules = NULL;
+  const char **dep_contracts = NULL;
+  const char **dep_codegens = NULL;
+  size_t dep_count = 0, dep_cap = 0;
   size_t pos = 0;
   size_t line_no = 0;
   anl_status status = ANL_ERR_FORMAT;
@@ -309,6 +329,69 @@ anl_status anl_dual_meta_parse(anl_arena *arena, const char *text, size_t len,
         }
         codegen = val;
         codegen_len = vlen;
+      } else if (klen == 3u && memcmp(line, "dep", 3u) == 0) {
+        const char *c1 = (const char *)memchr(val, ':', vlen);
+        if (c1 == NULL) {
+          dual_err(err, errcap, "invalid dependency field in metadata");
+          goto done;
+        }
+        size_t mlen = (size_t)(c1 - val);
+        const char *rest = c1 + 1u;
+        size_t rlen = vlen - mlen - 1u;
+        const char *c2 = (const char *)memchr(rest, ':', rlen);
+        if (c2 == NULL) {
+          dual_err(err, errcap, "invalid dependency field in metadata");
+          goto done;
+        }
+        size_t clen = (size_t)(c2 - rest);
+        const char *rest2 = c2 + 1u;
+        size_t glen = rlen - clen - 1u;
+        if (mlen == 0u || !ident_chars(val, mlen, true) ||
+            !anl_dual_hex64(rest, clen) || !anl_dual_hex64(rest2, glen)) {
+          dual_err(err, errcap, "invalid dependency field in metadata");
+          goto done;
+        }
+        if (dep_count >= 4096u) {
+          dual_err(err, errcap, "too many dependencies in metadata");
+          goto done;
+        }
+        if (dep_count == dep_cap) {
+          size_t ncap = dep_cap == 0u ? 4u : dep_cap * 2u;
+          char **gm = (char **)realloc(dep_modules, ncap * sizeof *gm);
+          if (gm == NULL) {
+            dual_err(err, errcap, "out of memory");
+            status = ANL_ERR_OOM;
+            goto done;
+          }
+          dep_modules = (const char **)gm;
+          char **gc = (char **)realloc(dep_contracts, ncap * sizeof *gc);
+          if (gc == NULL) {
+            dual_err(err, errcap, "out of memory");
+            status = ANL_ERR_OOM;
+            goto done;
+          }
+          dep_contracts = (const char **)gc;
+          char **gg = (char **)realloc(dep_codegens, ncap * sizeof *gg);
+          if (gg == NULL) {
+            dual_err(err, errcap, "out of memory");
+            status = ANL_ERR_OOM;
+            goto done;
+          }
+          dep_codegens = (const char **)gg;
+          dep_cap = ncap;
+        }
+        char *dm = dup_slice(arena, val, mlen);
+        char *dc = dup_slice(arena, rest, clen);
+        char *dg = dup_slice(arena, rest2, glen);
+        if (dm == NULL || dc == NULL || dg == NULL) {
+          dual_err(err, errcap, "out of memory");
+          status = ANL_ERR_OOM;
+          goto done;
+        }
+        dep_modules[dep_count] = dm;
+        dep_contracts[dep_count] = dc;
+        dep_codegens[dep_count] = dg;
+        dep_count += 1u;
       } else if (klen == 6u && memcmp(line, "export", 6u) == 0) {
         if (!ident_chars(val, vlen, false)) {
           dual_err(err, errcap, "invalid export name in metadata");
@@ -391,10 +474,38 @@ anl_status anl_dual_meta_parse(anl_arena *arena, const char *text, size_t len,
       }
     }
   }
+  if (dep_count > 0u) {
+    for (size_t i = 0; i < dep_count; ++i) {
+      for (size_t j = 0; j < i; ++j) {
+        if (strcmp(dep_modules[j], dep_modules[i]) == 0) {
+          dual_err(err, errcap, "duplicate dependency %s in metadata",
+                   dep_modules[i]);
+          status = ANL_ERR_CHECK;
+          goto done;
+        }
+      }
+    }
+    anl_dual_dep *deps = (anl_dual_dep *)anl_arena_alloc(
+        arena, dep_count * sizeof(anl_dual_dep), _Alignof(anl_dual_dep));
+    if (deps == NULL) {
+      status = ANL_ERR_OOM;
+      goto done;
+    }
+    for (size_t i = 0; i < dep_count; ++i) {
+      deps[i].module_id = dep_modules[i];
+      deps[i].contract_hash = dep_contracts[i];
+      deps[i].codegen_hash = dep_codegens[i];
+    }
+    out->deps = deps;
+    out->dep_count = dep_count;
+  }
   status = ANL_OK;
 done:
   free(export_data);
   free(export_lens);
+  free(dep_modules);
+  free(dep_contracts);
+  free(dep_codegens);
   return status;
 }
 
@@ -749,6 +860,87 @@ static bool parse_abi_section(anl_arena *arena, const anl_sexpr *abi,
   return true;
 }
 
+static bool parse_deps_section(anl_arena *arena, const anl_sexpr *deps,
+                               anl_dual_meta *meta, const char *self_module,
+                               size_t self_len, char *err, size_t errcap) {
+  size_t count = deps->as.list.len - 1u;
+  if (count > 4096u) {
+    dual_err(err, errcap, "native interface has too many dependencies");
+    return false;
+  }
+  if (count == 0u) {
+    dual_err(err, errcap, "empty (deps ...) section in native interface");
+    return false;
+  }
+  anl_dual_dep *out = (anl_dual_dep *)anl_arena_alloc(
+      arena, count * sizeof(anl_dual_dep), _Alignof(anl_dual_dep));
+  if (out == NULL) {
+    dual_err(err, errcap, "out of memory");
+    return false;
+  }
+  const char *prev = NULL;
+  size_t prev_len = 0;
+  for (size_t i = 0; i < count; ++i) {
+    const anl_sexpr *entry = deps->as.list.items[i + 1u];
+    if (!form_is(entry, "dep") || entry->as.list.len != 4u ||
+        !atom_ident(entry->as.list.items[1], true)) {
+      dual_err(err, errcap, "malformed dependency entry in native interface");
+      return false;
+    }
+    const anl_sexpr *mod = entry->as.list.items[1];
+    const anl_sexpr *cform = entry->as.list.items[2];
+    const anl_sexpr *gform = entry->as.list.items[3];
+    if (!form_is(cform, "contract") || cform->as.list.len != 2u ||
+        cform->as.list.items[1]->kind != ANL_SEXPR_STRING ||
+        !anl_dual_hex64(cform->as.list.items[1]->as.string.data,
+                        cform->as.list.items[1]->as.string.len) ||
+        !form_is(gform, "codegen") || gform->as.list.len != 2u ||
+        gform->as.list.items[1]->kind != ANL_SEXPR_STRING ||
+        !anl_dual_hex64(gform->as.list.items[1]->as.string.data,
+                        gform->as.list.items[1]->as.string.len)) {
+      dual_err(err, errcap, "malformed dependency hashes in native interface");
+      return false;
+    }
+    if (mod->as.atom.len == self_len &&
+        memcmp(mod->as.atom.data, self_module, self_len) == 0) {
+      dual_err(err, errcap, "native interface dependency cycle on module %.*s",
+               (int)mod->as.atom.len, mod->as.atom.data);
+      return false;
+    }
+    if (prev != NULL) {
+      size_t minlen = prev_len < mod->as.atom.len ? prev_len : mod->as.atom.len;
+      int cmp = memcmp(prev, mod->as.atom.data, minlen);
+      if (cmp == 0) {
+        cmp = prev_len < mod->as.atom.len ? -1 :
+              (prev_len > mod->as.atom.len ? 1 : 0);
+      }
+      if (cmp >= 0) {
+        dual_err(err, errcap,
+                 "native interface dependencies must be sorted and unique");
+        return false;
+      }
+    }
+    prev = mod->as.atom.data;
+    prev_len = mod->as.atom.len;
+    out[i].module_id =
+        anl_arena_strndup(arena, mod->as.atom.data, mod->as.atom.len);
+    out[i].contract_hash = anl_arena_strndup(
+        arena, cform->as.list.items[1]->as.string.data,
+        cform->as.list.items[1]->as.string.len);
+    out[i].codegen_hash = anl_arena_strndup(
+        arena, gform->as.list.items[1]->as.string.data,
+        gform->as.list.items[1]->as.string.len);
+    if (out[i].module_id == NULL || out[i].contract_hash == NULL ||
+        out[i].codegen_hash == NULL) {
+      dual_err(err, errcap, "out of memory");
+      return false;
+    }
+  }
+  meta->deps = out;
+  meta->dep_count = count;
+  return true;
+}
+
 anl_status anl_dual_interface_parse(anl_arena *arena, const char *text,
                                     size_t len, anl_dual_interface *out,
                                     char *err, size_t errcap) {
@@ -770,33 +962,35 @@ anl_status anl_dual_interface_parse(anl_arena *arena, const char *text,
     dual_err(err, errcap, "invalid interface syntax");
     return ANL_ERR_FORMAT;
   }
-  if ((root->as.list.len != 6u && root->as.list.len != 7u) ||
+  if (root->as.list.len < 6u || root->as.list.len > 8u ||
       !atom_is(root->as.list.items[0], "anh") ||
       !atom_is(root->as.list.items[1], "1")) {
     dual_err(err, errcap,
              "native interface must be (anh 1 (module ...) (abi ...) "
-             "[(consts ...)] (types ...) (functions ...))");
+             "[(deps ...)] [(consts ...)] (types ...) (functions ...))");
     return ANL_ERR_FORMAT;
   }
   const anl_sexpr *mod = root->as.list.items[2];
   const anl_sexpr *abi = root->as.list.items[3];
+  const anl_sexpr *deps = NULL;
   const anl_sexpr *consts = NULL;
-  const anl_sexpr *types = NULL;
-  const anl_sexpr *fns = NULL;
-  if (root->as.list.len == 6u) {
-    types = root->as.list.items[4];
-    fns = root->as.list.items[5];
-  } else {
-    if (!form_is(root->as.list.items[4], "consts")) {
-      dual_err(err, errcap,
-               "native interface sections must be module/abi/consts/types/"
-               "functions");
-      return ANL_ERR_FORMAT;
-    }
-    consts = root->as.list.items[4];
-    types = root->as.list.items[5];
-    fns = root->as.list.items[6];
+  size_t sec_idx = 4u;
+  if (sec_idx < root->as.list.len &&
+      form_is(root->as.list.items[sec_idx], "deps")) {
+    deps = root->as.list.items[sec_idx++];
   }
+  if (sec_idx < root->as.list.len &&
+      form_is(root->as.list.items[sec_idx], "consts")) {
+    consts = root->as.list.items[sec_idx++];
+  }
+  if (root->as.list.len - sec_idx != 2u) {
+    dual_err(err, errcap,
+             "native interface sections must be module/abi/[(deps ...)]/"
+             "[(consts ...)]/types/functions");
+    return ANL_ERR_FORMAT;
+  }
+  const anl_sexpr *types = root->as.list.items[sec_idx];
+  const anl_sexpr *fns = root->as.list.items[sec_idx + 1u];
   if (!form_is(mod, "module") || mod->as.list.len != 2u ||
       !atom_ident(mod->as.list.items[1], true)) {
     dual_err(err, errcap, "invalid module declaration in native interface");
@@ -817,6 +1011,11 @@ anl_status anl_dual_interface_parse(anl_arena *arena, const char *text,
   char *module_id =
       dup_slice(arena, mod_atom->as.atom.data, mod_atom->as.atom.len);
   if (module_id == NULL) return ANL_ERR_OOM;
+  if (deps != NULL &&
+      !parse_deps_section(arena, deps, &meta, mod_atom->as.atom.data,
+                          mod_atom->as.atom.len, err, errcap)) {
+    return ANL_ERR_CHECK;
+  }
 
   if (types->as.list.len - 1u > 4096u ||
       fns->as.list.len - 1u > 4096u ||
@@ -914,6 +1113,7 @@ anl_status anl_dual_interface_parse(anl_arena *arena, const char *text,
   }
   out->module_id = module_id;
   out->meta = meta;
+  out->deps = deps;
   out->consts = consts;
   out->types = types;
   out->functions = fns;
@@ -972,6 +1172,40 @@ anl_status anl_dual_meta_match(const anl_dual_meta *iface,
       dual_err(err, errcap, "export %s in object metadata is not declared by "
                             "interface",
                bin->exports[i] != NULL ? bin->exports[i] : "<null>");
+      return ANL_ERR_CHECK;
+    }
+  }
+  size_t ideps = iface->dep_count;
+  size_t bdeps = bin->dep_count;
+  if (ideps != bdeps) {
+    dual_err(err, errcap,
+             "dependency set mismatch: interface has %zu dependencies, "
+             "object has %zu", ideps, bdeps);
+    return ANL_ERR_CHECK;
+  }
+  for (size_t i = 0; i < ideps; ++i) {
+    const anl_dual_dep *id = &iface->deps[i];
+    const anl_dual_dep *match = NULL;
+    for (size_t j = 0; j < bdeps; ++j) {
+      if (strcmp(bin->deps[j].module_id, id->module_id) == 0) {
+        match = &bin->deps[j];
+        break;
+      }
+    }
+    if (match == NULL) {
+      dual_err(err, errcap,
+               "dependency %s declared by interface is missing from object "
+               "metadata", id->module_id);
+      return ANL_ERR_CHECK;
+    }
+    if (!hex_equal(match->contract_hash, id->contract_hash) ||
+        !hex_equal(match->codegen_hash, id->codegen_hash)) {
+      dual_err(err, errcap,
+               "dependency %s mismatch: interface contract %s codegen %s, "
+               "object contract %s codegen %s", id->module_id,
+               id->contract_hash, id->codegen_hash,
+               match->contract_hash != NULL ? match->contract_hash : "<missing>",
+               match->codegen_hash != NULL ? match->codegen_hash : "<missing>");
       return ANL_ERR_CHECK;
     }
   }

@@ -591,15 +591,16 @@ with tempfile.TemporaryDirectory(prefix="anl-dualabi-dyn-") as td_raw:
          tmp / "win.anl.so"], "anl-shared windows target",
         ["--anl-shared requires the Linux ELF target"], expect_rc=2)
 
+    missing_header = tmp / "missingdep.anh"
+    missing_header.write_bytes(header.read_bytes())
     imp_src = tmp / "impmod.anl"
     imp_src.write_text(f'''(anl 1 (module demo.impmod)
-  (import "{header}" (only version))
+  (import "{missing_header}" (only version))
   (fn f (params) (ret u32) (effects) (return (call version))))
 ''')
     bad(["build", "--anl-shared", imp_src, "-o", tmp / "imp.anl.so"],
-        "anl-shared native .anh import",
-        ["importing native .anh interface",
-         "not supported in native ABI v1"])
+        "anl-shared missing native .anh dependency",
+        ["native library not found"])
     gen_src = tmp / "gen.anl"
     gen_src.write_text('''(anl 1 (module demo.gen)
   (fn id (type-params (T)) (params (x T)) (ret T) (effects) (return x)))

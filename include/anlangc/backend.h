@@ -73,6 +73,10 @@ typedef struct anl_llvm_native_config {
   const char *const *abi_symbols;
   size_t abi_symbol_count;
   bool abi_define;
+  /* Guard symbols of direct native dependencies referenced by a native
+   * library so a mismatched dependency binary is rejected at load time. */
+  const char *const *abi_import_symbols;
+  size_t abi_import_symbol_count;
 } anl_llvm_native_config;
 
 anl_status anl_llvm_emit_debug_cpu(anl_arena *arena, const anl_core_module *module,

@@ -7,9 +7,10 @@ itself (self-contained, imported symbols internal/hidden) while public `.anh`
 interfaces expose only the root module's declarations. Verifies positive
 typed-loader consumption (`.anh` + `.anl.so`) with interpreter/native parity,
 import-free `.anh` byte stability, `anh --check` contract hashes, effect/unsafe
-enforcement across imports, rejection of unknown modules, native `.anh` imports,
-coroutines and public generics (root and imported), missing libanlangrt.so.1,
-ELF export/undefined symbol checks and ASan/LSan runs where available."""
+enforcement across imports, rejection of unknown modules, missing native `.anh`
+dependencies, coroutines and public generics (root and imported), missing
+libanlangrt.so.1, ELF export/undefined symbol checks and ASan/LSan runs where
+available."""
 import hashlib
 import os
 import re
@@ -574,19 +575,19 @@ with tempfile.TemporaryDirectory(prefix="anl-native-import-") as td_raw:
     bad(["build", "--anl-shared", imp_gen, "-o", tmp / "impgen.anl.so"],
         "imported public generic anl-shared",
         ["public generic function id"])
+    missing_anh = tmp / "missingdep.anh"
+    missing_anh.write_bytes(lib_anh.read_bytes())
     anh_import = tmp / "import_anh.anl"
     anh_import.write_text(f'''(anl 1 (module demo.importanh)
-  (import "{lib_anh}" (only score))
+  (import "{missing_anh}" (only score))
   (fn f (params) (ret u32) (effects)
     (return (call score (const u32 1)))))
 ''')
-    bad(["anh", "--native", anh_import], "native .anh import anh",
-        ["importing native .anh interface",
-         "not supported in native ABI v1"])
+    bad(["anh", "--native", anh_import], "missing native .anh dependency anh",
+        ["native library not found"])
     bad(["build", "--anl-shared", anh_import, "-o", tmp / "importanh.anl.so"],
-        "native .anh import anl-shared",
-        ["importing native .anh interface",
-         "not supported in native ABI v1"])
+        "missing native .anh dependency anl-shared",
+        ["native library not found"])
 
     # 10. Negative: missing libanlangrt.so.1 at typed-loader runtime.
     no_rt = tmp / "no_runtime"

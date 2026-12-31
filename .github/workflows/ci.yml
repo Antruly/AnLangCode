@@ -177,6 +177,8 @@ jobs:
         run: make native-module-test
       - name: Native module import vertical slice tests
         run: make native-module-import-test
+      - name: Native module dependency (ABI-02) tests
+        run: make native-module-abi-dep-test
       - name: Deterministic .anla archive packaging CLI tests
         run: make anla-cli-test
       - name: Reproducible build manifest and verification tests

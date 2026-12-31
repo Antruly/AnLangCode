@@ -11,6 +11,27 @@ conventional commit subjects.
 
 ### Added
 
+- Native module `.anh` library dependencies and transitive linking (ABI-02,
+  issue #109; `src/abi/dual_abi.c`, `backend/llvm.c`, `main.c`): native
+  `.anh` gains an optional deterministic `(deps (dep MODULE (contract ...)
+  (codegen ...)))` section and `.anlmeta` gains matching `dep=MODULE:CONTRACT:
+  CODEGEN` lines, included in the contract hash (modules without native deps
+  keep byte-identical `.anh`/`.anlmeta`). Native module builds (`anh --native`,
+  `anh --check`, `anlo`, `build --anl-shared`) now accept `(import "dep.anh"
+  ...)` when the dependency `.anlo`/`.anla`/`.anl.so` exists and validates
+  module/ABI/contract/codegen/export/dep metadata; `anh --check` and
+  consumers resolve direct and transitive dependencies from metadata
+  (including archive `.anla` and directory matching without the dependency
+  `.anh` or sources). Static chains keep undefined dependency/guard symbols
+  for final linking; dynamic chains link `DT_NEEDED` + `RUNPATH $ORIGIN` and
+  reference the dependency ABI guard symbol. Missing, mismatched, tampered,
+  ABI-incompatible and cyclic dependencies are rejected; consumer cache
+  fingerprints include transitive binary hashes. New gate
+  `make native-module-abi-dep-test` (`tests/native_module_abi_dep_smoke.py`,
+  marker `NATIVE_MODULE_ABI_DEP_OK`) covers static `.anlo`/`.anla` and dynamic
+  `.anl.so` chains, determinism, cache invalidation, negatives and ASan/LSan;
+  docs/DUAL_ABI.md, COMPILER.md, AI_TOOLING.md, LANGUAGE_COMPLETION.md,
+  BACKLOG_AUDIT.md, CI, sync checks and docs-drift expectations are updated.
 - Nested outer closure move capture of mutable-borrow closures S3b-d slice
   (`docs/CLOSURES.md`, `make closures-borrow-mut-nested-test` /
   `tests/closures_borrow_mut_nested_smoke.py`, marker

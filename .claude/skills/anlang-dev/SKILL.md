@@ -107,6 +107,8 @@ make ci-evidence-test  # cross-platform GitHub Actions evidence matrix + real ru
 make dual-abi-test     # native .anh/.anlo static ABI, metadata validation, link/reject tests
 make dual-abi-dynamic-test # native .anl.so dynamic ABI, companion .anh, load-time guard, static/dynamic interop
 make native-module-test # standalone libanlangrt.so.1 (SONAME/reproducible/hidden internals) + explicit typed .anl.so loader lifecycle
+make native-module-import-test # native module v1 pure .anl source/stdlib imports (inlined self-contained; missing native .anh dependency rejects)
+make native-module-abi-dep-test # native module .anh library dependencies: `.anh (deps ...)`/`.anlmeta dep=`, static .anlo/.anla + dynamic .anl.so transitive linking, missing/tampered/ABI/cycle negatives, determinism/cache/ASan
 make anla-cli-test     # deterministic .anla archive CLI (create/list/extract, fixed order/timestamps/checksums, negative cases, ASan/LSan)
 make repro-manifest-test # deterministic build manifest (`build --repro-manifest`, `verify-repro-manifest`; source/toolchain/artifact hashes, cross-dir/TMPDIR reproducibility, debug/release declarations, tamper negatives; docs/REPRODUCIBLE_BUILDS.md)
 make process-signals-test # std.process spawn/wait/signal/stream/timeout/env/workdir dual-backend smoke

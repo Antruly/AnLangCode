@@ -37,6 +37,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #ifndef _WIN32
+#include <dirent.h>
 #include <sys/file.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -3570,6 +3571,15 @@ static bool anh_decl_has_form(const anl_sexpr *decl, const char *name) {
   return false;
 }
 
+typedef struct native_dep_info {
+  char *module_id;
+  char *contract_hash;
+  char *codegen_hash;
+  char *bin_path;
+  char *abi_symbol;
+  bool dynamic;
+} native_dep_info;
+
 typedef struct native_source_info {
   anh_priv_name *private_fns;
   anh_priv_name *private_types;
@@ -3578,6 +3588,8 @@ typedef struct native_source_info {
   size_t export_count;
   const char *type_exports[512];
   size_t type_export_count;
+  native_dep_info deps[64];
+  size_t dep_count;
   bool has_import;
   bool has_coro;
   bool public_generic;
@@ -3594,6 +3606,21 @@ typedef struct native_scan_visited {
   const char *paths[64];
   size_t count;
 } native_scan_visited;
+
+typedef struct native_dep_stack {
+  const char *ids[65];
+  size_t count;
+} native_dep_stack;
+
+static bool native_lib_find_binary(const char *anh_path, char *out,
+                                   size_t cap, char *err, size_t errcap);
+static bool native_scan_import_anh(anl_arena *arena, const char *import_path,
+                                   const char *resolved,
+                                   native_source_info *info,
+                                   native_dep_stack *stack,
+                                   const char *root_module_id,
+                                   char *err, size_t errcap);
+static int native_dep_info_cmp(const void *a, const void *b);
 
 static bool native_name_in_list(const char *const *names, size_t count,
                                 const anl_sexpr *atom) {
@@ -3687,7 +3714,9 @@ static int native_scan_visited_add(anl_arena *arena, native_scan_visited *v,
 
 static bool native_scan_source_rec(anl_arena *arena, const char *path,
                                    bool is_root, native_source_info *info,
-                                   native_scan_visited *visited, int depth,
+                                   native_scan_visited *visited,
+                                   native_dep_stack *dep_stack,
+                                   const char *root_module_id, int depth,
                                    char *err, size_t errcap) {
   if (depth > 32) {
     snprintf(err, errcap, "native module %s: import nesting is too deep",
@@ -3737,6 +3766,17 @@ static bool native_scan_source_rec(anl_arena *arena, const char *path,
     snprintf(err, errcap, "invalid .anl source");
     return false;
   }
+  char *local_root_id = (char *)root_module_id;
+  if (is_root && local_root_id == NULL) {
+    for (size_t i = 2; i < root->as.list.len; ++i) {
+      const anl_sexpr *item = root->as.list.items[i];
+      if (anh_form(item, "module") && item->as.list.len >= 2u &&
+          item->as.list.items[1]->kind == ANL_SEXPR_ATOM) {
+        local_root_id = native_dup_atom(arena, item->as.list.items[1]);
+        break;
+      }
+    }
+  }
   for (size_t i = 2; i < root->as.list.len; ++i) {
     const anl_sexpr *item = root->as.list.items[i];
     if (anh_form(item, "import")) {
@@ -3762,15 +3802,16 @@ static bool native_scan_source_rec(anl_arena *arena, const char *path,
         continue;
       }
       if (path_has_suffix(resolved, ".anh")) {
-        snprintf(err, errcap,
-                 "native module %s: importing native .anh interface %.*s is "
-                 "not supported in native ABI v1",
-                 path, (int)str->as.string.len, str->as.string.data);
-        return false;
+        if (!native_scan_import_anh(arena, path, resolved, info, dep_stack,
+                                    local_root_id, err, errcap)) {
+          return false;
+        }
+        continue;
       }
       if (access(resolved, R_OK) != 0) continue;
       if (!native_scan_source_rec(arena, resolved, false, info, visited,
-                                  depth + 1, err, errcap)) {
+                                  dep_stack, local_root_id, depth + 1, err,
+                                  errcap)) {
         return false;
       }
       continue;
@@ -3884,6 +3925,13 @@ static bool native_scan_source_rec(anl_arena *arena, const char *path,
   return true;
 }
 
+static int native_dep_info_cmp(const void *a, const void *b) {
+  const native_dep_info *x = (const native_dep_info *)a;
+  const native_dep_info *y = (const native_dep_info *)b;
+  return strcmp(x->module_id != NULL ? x->module_id : "",
+                y->module_id != NULL ? y->module_id : "");
+}
+
 static bool native_scan_source(anl_arena *arena, const char *path,
                                native_source_info *info, char *err,
                                size_t errcap) {
@@ -3891,8 +3939,15 @@ static bool native_scan_source(anl_arena *arena, const char *path,
   if (arena == NULL || path == NULL) return false;
   native_scan_visited visited;
   memset(&visited, 0, sizeof visited);
-  return native_scan_source_rec(arena, path, true, info, &visited, 0, err,
-                                errcap);
+  native_dep_stack dep_stack;
+  memset(&dep_stack, 0, sizeof dep_stack);
+  bool ok = native_scan_source_rec(arena, path, true, info, &visited,
+                                   &dep_stack, NULL, 0, err, errcap);
+  if (ok && info->dep_count > 1u) {
+    qsort(info->deps, info->dep_count, sizeof info->deps[0],
+          native_dep_info_cmp);
+  }
+  return ok;
 }
 
 static bool native_source_check_supported(const native_source_info *info,
@@ -6392,6 +6447,24 @@ static anl_status anh_generate_ex(const anl_core_module *m,
       !anh_puts(out, "  (module ") ||
       !anl_buf_append(out, m->id ? m->id : "", m->id_len) ||
       !anh_puts(out, ")\n")) return ANL_ERR_OOM;
+  if (native != NULL && native->dep_count > 0u) {
+    if (!anh_puts(out, "  (deps\n")) return ANL_ERR_OOM;
+    for (size_t i = 0; i < native->dep_count; ++i) {
+      const native_dep_info *dep = &native->deps[i];
+      if (!anh_puts(out, "    (dep ") ||
+          !anl_buf_append(out, dep->module_id, strlen(dep->module_id)) ||
+          !anh_puts(out, " (contract \"") ||
+          !anl_buf_append(out, dep->contract_hash,
+                          strlen(dep->contract_hash)) ||
+          !anh_puts(out, "\") (codegen \"") ||
+          !anl_buf_append(out, dep->codegen_hash,
+                          strlen(dep->codegen_hash)) ||
+          !anh_puts(out, "\"))\n")) {
+        return ANL_ERR_OOM;
+      }
+    }
+    if (!anh_puts(out, "  )\n")) return ANL_ERR_OOM;
+  }
   if (consts != NULL && consts->count > 0) {
     if (!anh_puts(out, "  (consts\n")) return ANL_ERR_OOM;
     for (size_t i = 0; i < consts->count; ++i) {
@@ -8131,6 +8204,486 @@ static bool native_lib_find_binary(const char *anh_path, char *out,
   return false;
 }
 
+static bool native_hex_equal_ci(const char *a, const char *b) {
+  if (a == NULL || b == NULL) return false;
+  for (size_t i = 0; i < 64u; ++i) {
+    char ca = a[i], cb = b[i];
+    if (ca == '\0' || cb == '\0') return false;
+    if (ca >= 'A' && ca <= 'F') ca = (char)(ca - 'A' + 'a');
+    if (cb >= 'A' && cb <= 'F') cb = (char)(cb - 'A' + 'a');
+    if (ca != cb) return false;
+  }
+  return true;
+}
+
+static void native_path_dir_of(const char *path, char *out, size_t cap) {
+  if (cap == 0u) return;
+  const char *slash = strrchr(path, '/');
+  if (slash == NULL) {
+    out[0] = '\0';
+    return;
+  }
+  size_t n = (size_t)(slash - path) + 1u;
+  if (n >= cap) n = cap - 1u;
+  memcpy(out, path, n);
+  out[n] = '\0';
+}
+
+static bool native_dep_stack_has(const native_dep_stack *stack,
+                                 const char *module_id) {
+  if (stack == NULL || module_id == NULL) return false;
+  for (size_t i = 0; i < stack->count; ++i) {
+    if (strcmp(stack->ids[i], module_id) == 0) return true;
+  }
+  return false;
+}
+
+static bool native_dep_stack_push(native_dep_stack *stack,
+                                  const char *module_id) {
+  if (stack == NULL || module_id == NULL) return false;
+  if (stack->count >= 65u) return false;
+  stack->ids[stack->count++] = module_id;
+  return true;
+}
+
+static void native_dep_stack_pop(native_dep_stack *stack) {
+  if (stack != NULL && stack->count > 0u) stack->count -= 1u;
+}
+
+/* Return 1 on match, 0 when the binary is a different module, -1 on hash
+   mismatch for the requested module, -2 when the file is unreadable or
+   malformed/incompatible. */
+static int native_probe_dep_binary(const char *path, const char *module_id,
+                                   const char *contract, const char *codegen,
+                                   const char *display_module,
+                                   char *err, size_t errcap) {
+  anl_arena arena;
+  anl_arena_init(&arena, 0);
+  anl_dual_meta meta;
+  char nerr[512];
+  nerr[0] = '\0';
+  anl_status st = anl_dual_read_object_meta(&arena, path, &meta, nerr,
+                                            sizeof nerr);
+  int result = 0;
+  if (st != ANL_OK) {
+    snprintf(err, errcap,
+             "native dependency %.60s binary %.140s check failed: %.140s",
+             display_module, path,
+             nerr[0] != '\0' ? nerr : anl_status_name(st));
+    result = -2;
+    goto done;
+  }
+  if (meta.module_id == NULL || strcmp(meta.module_id, module_id) != 0) {
+    result = 0;
+    goto done;
+  }
+  st = anl_dual_meta_compatible(&meta, nerr, sizeof nerr);
+  if (st != ANL_OK) {
+    snprintf(err, errcap,
+             "native dependency %.60s ABI mismatch in %.140s: %.140s",
+             display_module, path, nerr);
+    result = -2;
+    goto done;
+  }
+  if (!native_hex_equal_ci(meta.contract_hash, contract)) {
+    snprintf(err, errcap,
+             "native dependency %.60s mismatch: contract hash mismatch in "
+             "%.140s (expected %.64s, object %.64s)", display_module, path,
+             contract,
+             meta.contract_hash != NULL ? meta.contract_hash : "<missing>");
+    result = -1;
+    goto done;
+  }
+  if (!native_hex_equal_ci(meta.codegen_hash, codegen)) {
+    snprintf(err, errcap,
+             "native dependency %.60s mismatch: codegen hash mismatch in "
+             "%.140s (expected %.64s, object %.64s)", display_module, path,
+             codegen,
+             meta.codegen_hash != NULL ? meta.codegen_hash : "<missing>");
+    result = -1;
+    goto done;
+  }
+  result = 1;
+done:
+  anl_arena_destroy(&arena);
+  return result;
+}
+
+#ifndef _WIN32
+static int native_dir_candidates_cmp(const void *a, const void *b) {
+  const char *const *x = (const char *const *)a;
+  const char *const *y = (const char *const *)b;
+  return strcmp(*x, *y);
+}
+#endif
+
+static int native_scan_one_dir_for_dep(const char *dir, const char *stem,
+                                       const char *module_id,
+                                       const char *contract,
+                                       const char *codegen, char *out,
+                                       size_t cap, char *err, size_t errcap) {
+  static const char *const mids[5] = {"", "lib", "lib", "lib", ""};
+  static const char *const exts[5] = {".anlo", ".anla", ".anlo", ".anl.so",
+                                      ".anl.so"};
+  char cand[2048];
+  int mismatch_err = 0;
+  for (size_t i = 0; i < 5u; ++i) {
+    if (!native_join_candidate(cand, sizeof cand, dir, mids[i], stem,
+                               exts[i])) {
+      continue;
+    }
+    if (!native_regular_readable(cand)) continue;
+    char perr[512];
+    perr[0] = '\0';
+    int pr = native_probe_dep_binary(cand, module_id, contract, codegen,
+                                     module_id, perr, sizeof perr);
+    if (pr == 1) {
+      if (strlen(cand) >= cap) {
+        snprintf(err, errcap, "native dependency %s path is too long",
+                 module_id);
+        return -1;
+      }
+      snprintf(out, cap, "%s", cand);
+      return 1;
+    }
+    if (pr < 0) {
+      snprintf(err, errcap, "%s", perr);
+      mismatch_err = 1;
+      return -1;
+    }
+  }
+#ifndef _WIN32
+  DIR *d = opendir(dir[0] != '\0' ? dir : ".");
+  if (d != NULL) {
+    char **names = NULL;
+    size_t n = 0, capn = 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+      const char *nm = de->d_name;
+      if (strcmp(nm, ".") == 0 || strcmp(nm, "..") == 0) continue;
+      bool is_bin = path_has_suffix(nm, ".anlo") ||
+                    path_has_suffix(nm, ".anla") ||
+                    path_has_suffix(nm, ".anl.so");
+      if (!is_bin) continue;
+      if (n == capn) {
+        size_t ncap = capn == 0u ? 16u : capn * 2u;
+        char **grown = (char **)realloc(names, ncap * sizeof *grown);
+        if (grown == NULL) break;
+        names = grown;
+        capn = ncap;
+      }
+      size_t nl = strlen(nm);
+      names[n] = (char *)malloc(nl + 1u);
+      if (names[n] == NULL) break;
+      memcpy(names[n], nm, nl + 1u);
+      n += 1u;
+    }
+    closedir(d);
+    if (n > 1u) qsort(names, n, sizeof *names, native_dir_candidates_cmp);
+    for (size_t i = 0; i < n; ++i) {
+      char path[2048];
+      if (native_join_candidate(path, sizeof path, dir, "", names[i], "")) {
+        char perr[512];
+        perr[0] = '\0';
+        int pr = native_probe_dep_binary(path, module_id, contract, codegen,
+                                         module_id, perr, sizeof perr);
+        if (pr == 1) {
+          if (strlen(path) >= cap) {
+            snprintf(err, errcap, "native dependency %s path is too long",
+                     module_id);
+            for (size_t k = 0; k < n; ++k) free(names[k]);
+            free(names);
+            return -1;
+          }
+          snprintf(out, cap, "%s", path);
+          for (size_t k = 0; k < n; ++k) free(names[k]);
+          free(names);
+          return 1;
+        }
+        if (pr == -1 && !mismatch_err) {
+          snprintf(err, errcap, "%s", perr);
+          mismatch_err = 1;
+        }
+      }
+      free(names[i]);
+    }
+    free(names);
+  }
+#endif
+  if (mismatch_err) return -1;
+  return 0;
+}
+
+static bool native_locate_dep_binary(const char *start_dir,
+                                     const char *module_id,
+                                     const char *contract,
+                                     const char *codegen, char *out,
+                                     size_t cap, char *err, size_t errcap) {
+  if (module_id == NULL || contract == NULL || codegen == NULL) {
+    snprintf(err, errcap, "invalid native dependency metadata");
+    return false;
+  }
+  const char *dot = strrchr(module_id, '.');
+  const char *stem = dot != NULL ? dot + 1 : module_id;
+  if (stem[0] == '\0') stem = module_id;
+  int saw_mismatch = 0;
+  if (start_dir != NULL) {
+    char dir[1024];
+    size_t dl = strlen(start_dir);
+    if (dl >= sizeof dir) dl = sizeof dir - 1u;
+    memcpy(dir, start_dir, dl);
+    dir[dl] = '\0';
+    if (dl > 0u && dir[dl - 1u] != '/') {
+      if (dl + 1u < sizeof dir) {
+        dir[dl] = '/';
+        dir[dl + 1u] = '\0';
+      }
+    }
+    int r = native_scan_one_dir_for_dep(dir, stem, module_id, contract,
+                                        codegen, out, cap, err, errcap);
+    if (r == 1) return true;
+    if (r < 0) {
+      return false;
+    }
+  }
+  const char *lib_path = getenv("ANLANG_LIB_PATH");
+  if (lib_path != NULL && lib_path[0] != '\0') {
+    const char *p = lib_path;
+    while (*p != '\0') {
+      const char *colon = strchr(p, ':');
+      size_t seg_len = colon != NULL ? (size_t)(colon - p) : strlen(p);
+      if (seg_len > 0u && seg_len + 1u < 1000u) {
+        char lc[1024];
+        memcpy(lc, p, seg_len);
+        lc[seg_len] = '/';
+        lc[seg_len + 1u] = '\0';
+        int r = native_scan_one_dir_for_dep(lc, stem, module_id, contract,
+                                            codegen, out, cap, err, errcap);
+        if (r == 1) return true;
+        if (r < 0) return false;
+      }
+      if (colon == NULL) break;
+      p = colon + 1;
+    }
+  }
+  (void)saw_mismatch;
+  snprintf(err, errcap,
+           "native dependency %.80s not found (contract %.64s; expected "
+           "%.60s.anlo, lib%.60s.anla or lib%.60s.anl.so)", module_id,
+           contract, stem, stem, stem);
+  return false;
+}
+
+static bool native_validate_transitive_deps(const anl_dual_meta *meta,
+                                            const char *base_dir,
+                                            native_dep_stack *stack,
+                                            const char *root_module_id,
+                                            anl_arena *arena, int depth,
+                                            char *err, size_t errcap) {
+  if (depth > 32) {
+    snprintf(err, errcap, "native dependency nesting is too deep");
+    return false;
+  }
+  for (size_t i = 0; i < meta->dep_count; ++i) {
+    const anl_dual_dep *dep = &meta->deps[i];
+    if ((root_module_id != NULL &&
+         strcmp(root_module_id, dep->module_id) == 0) ||
+        native_dep_stack_has(stack, dep->module_id)) {
+      snprintf(err, errcap,
+               "cyclic native module dependency on %.140s", dep->module_id);
+      return false;
+    }
+    char bin_path[2048];
+    char lerr[512];
+    lerr[0] = '\0';
+    if (!native_locate_dep_binary(base_dir, dep->module_id, dep->contract_hash,
+                                  dep->codegen_hash, bin_path,
+                                  sizeof bin_path, lerr, sizeof lerr)) {
+      snprintf(err, errcap, "%s", lerr);
+      return false;
+    }
+    anl_dual_meta dmeta;
+    char merr[512];
+    merr[0] = '\0';
+    anl_status st = anl_dual_read_object_meta(arena, bin_path, &dmeta, merr,
+                                               sizeof merr);
+    if (st != ANL_OK) {
+      snprintf(err, errcap,
+             "native dependency %.60s binary %.140s check failed: %.140s",
+             dep->module_id, bin_path, merr);
+      return false;
+    }
+    st = anl_dual_meta_compatible(&dmeta, merr, sizeof merr);
+    if (st != ANL_OK) {
+      snprintf(err, errcap,
+               "native dependency %.60s ABI mismatch in %.140s: %.140s",
+               dep->module_id, bin_path, merr);
+      return false;
+    }
+    if (dmeta.module_id == NULL ||
+        strcmp(dmeta.module_id, dep->module_id) != 0 ||
+        !native_hex_equal_ci(dmeta.contract_hash, dep->contract_hash) ||
+        !native_hex_equal_ci(dmeta.codegen_hash, dep->codegen_hash)) {
+      snprintf(err, errcap,
+               "native dependency %.60s mismatch in %.140s: metadata does "
+               "not match declared contract/codegen", dep->module_id,
+               bin_path);
+      return false;
+    }
+    if (!native_dep_stack_push(stack, dep->module_id)) {
+      snprintf(err, errcap, "native dependency nesting is too deep");
+      return false;
+    }
+    char subdir[1024];
+    native_path_dir_of(bin_path, subdir, sizeof subdir);
+    bool ok = native_validate_transitive_deps(&dmeta, subdir, stack,
+                                              root_module_id, arena,
+                                              depth + 1, err, errcap);
+    native_dep_stack_pop(stack);
+    if (!ok) return false;
+  }
+  return true;
+}
+
+static bool native_scan_import_anh(anl_arena *arena, const char *import_path,
+                                   const char *resolved,
+                                   native_source_info *info,
+                                   native_dep_stack *stack,
+                                   const char *root_module_id, char *err,
+                                   size_t errcap) {
+  (void)import_path;
+  anl_buf raw;
+  anl_buf_init(&raw);
+  if (read_file(resolved, &raw) != ANL_OK) {
+    anl_buf_free(&raw);
+    snprintf(err, errcap, "cannot read native interface %.140s", resolved);
+    return false;
+  }
+  char *text = (char *)anl_arena_alloc(arena, raw.len + 1u, 1);
+  if (text == NULL) {
+    anl_buf_free(&raw);
+    snprintf(err, errcap, "out of memory");
+    return false;
+  }
+  if (raw.len > 0u) memcpy(text, raw.data, raw.len);
+  text[raw.len] = '\0';
+  size_t text_len = raw.len;
+  anl_buf_free(&raw);
+  anl_dual_interface iface;
+  char nerr[512];
+  nerr[0] = '\0';
+  anl_status st = anl_dual_interface_parse(arena, text, text_len, &iface,
+                                           nerr, sizeof nerr);
+  if (st != ANL_OK) {
+    snprintf(err, errcap, "invalid native interface %.140s: %.140s",
+             resolved, nerr);
+    return false;
+  }
+  st = anl_dual_meta_compatible(&iface.meta, nerr, sizeof nerr);
+  if (st != ANL_OK) {
+    snprintf(err, errcap, "native interface ABI mismatch %.140s: %.140s",
+             resolved, nerr);
+    return false;
+  }
+  if (iface.meta.export_count == 0u) {
+    return true;
+  }
+  if (root_module_id != NULL &&
+      strcmp(root_module_id, iface.module_id) == 0) {
+    snprintf(err, errcap, "cyclic native module dependency on %.140s",
+             iface.module_id);
+    return false;
+  }
+  if (native_dep_stack_has(stack, iface.module_id)) {
+    snprintf(err, errcap, "cyclic native module dependency on %s",
+             iface.module_id);
+    return false;
+  }
+  char bin_path[2048];
+  if (!native_lib_find_binary(resolved, bin_path, sizeof bin_path, nerr,
+                              sizeof nerr)) {
+    snprintf(err, errcap, "native library not found for %.140s: %.140s",
+             resolved, nerr);
+    return false;
+  }
+  anl_dual_meta binmeta;
+  nerr[0] = '\0';
+  st = anl_dual_read_object_meta(arena, bin_path, &binmeta, nerr,
+                                 sizeof nerr);
+  if (st != ANL_OK) {
+    snprintf(err, errcap, "native library check failed for %.140s: %.140s",
+             bin_path, nerr);
+    return false;
+  }
+  st = anl_dual_meta_compatible(&binmeta, nerr, sizeof nerr);
+  if (st != ANL_OK) {
+    snprintf(err, errcap, "native library ABI mismatch for %.140s: %.140s",
+             bin_path, nerr);
+    return false;
+  }
+  st = anl_dual_meta_match(&iface.meta, &binmeta, nerr, sizeof nerr);
+  if (st != ANL_OK) {
+    snprintf(err, errcap, "native library mismatch for %.140s: %.140s",
+             bin_path, nerr);
+    return false;
+  }
+  if (!native_dep_stack_push(stack, iface.module_id)) {
+    snprintf(err, errcap, "native dependency nesting is too deep");
+    return false;
+  }
+  char base_dir[1024];
+  native_path_dir_of(bin_path, base_dir, sizeof base_dir);
+  bool ok = native_validate_transitive_deps(&binmeta, base_dir, stack,
+                                            root_module_id, arena, 0, err,
+                                            errcap);
+  native_dep_stack_pop(stack);
+  if (!ok) return false;
+  for (size_t i = 0; i < info->dep_count; ++i) {
+    native_dep_info *e = &info->deps[i];
+    if (strcmp(e->module_id, iface.module_id) == 0) {
+      if (strcmp(e->contract_hash, iface.meta.contract_hash) == 0 &&
+          strcmp(e->codegen_hash, iface.meta.codegen_hash) == 0) {
+        return true;
+      }
+      snprintf(err, errcap,
+               "conflicting native dependency versions for %.140s",
+               iface.module_id);
+      return false;
+    }
+  }
+  if (info->dep_count >= 64u) {
+    snprintf(err, errcap, "too many native module dependencies");
+    return false;
+  }
+  native_dep_info *slot = &info->deps[info->dep_count];
+  memset(slot, 0, sizeof *slot);
+  slot->module_id = anl_arena_strndup(arena, iface.module_id,
+                                      strlen(iface.module_id));
+  slot->contract_hash = anl_arena_strndup(arena, iface.meta.contract_hash,
+                                          strlen(iface.meta.contract_hash));
+  slot->codegen_hash = anl_arena_strndup(arena, iface.meta.codegen_hash,
+                                         strlen(iface.meta.codegen_hash));
+  slot->bin_path = anl_arena_strndup(arena, bin_path, strlen(bin_path));
+  char *abi = anl_dual_abi_symbol(arena, &binmeta);
+  slot->abi_symbol = abi != NULL ? anl_arena_strndup(arena, abi, strlen(abi))
+                                 : NULL;
+  slot->dynamic = path_has_suffix(bin_path, ".anl.so");
+  if (slot->module_id == NULL || slot->contract_hash == NULL ||
+      slot->codegen_hash == NULL || slot->bin_path == NULL ||
+      slot->abi_symbol == NULL) {
+    snprintf(err, errcap, "out of memory");
+    return false;
+  }
+  info->dep_count += 1u;
+  return true;
+}
+
+static int collect_native_dep_list(anl_arena *arena,
+                                   const anl_dual_meta *meta,
+                                   const char *base_dir,
+                                   native_dep_stack *stack,
+                                   build_native_lib_list *libs);
+
 static int collect_native_imports_rec(const char *path, int depth,
                                       anl_arena *arena,
                                       build_path_list *visited,
@@ -8308,13 +8861,51 @@ static int collect_native_imports_rec(const char *path, int depth,
       break;
     }
     bool is_dynamic = path_has_suffix(bin_path, ".anl.so");
-    if (!build_native_lib_list_push(libs, canon, bin_path, iface.meta.module_id,
-                                    abi_symbol, is_dynamic, anh_sha, bin_sha)) {
+    bool already = false;
+    for (size_t li = 0; li < libs->len; ++li) {
+      if (libs->items[li].module_id != NULL &&
+          strcmp(libs->items[li].module_id, iface.meta.module_id) == 0) {
+        if (strcmp(libs->items[li].abi_symbol, abi_symbol) != 0) {
+          fprintf(stderr,
+                  "native library mismatch: conflicting libraries for module "
+                  "%s\n", iface.meta.module_id);
+          anl_buf_free(&anh_raw);
+          free(canon);
+          rc = 1;
+          goto done;
+        }
+        already = true;
+        break;
+      }
+    }
+    if (!already &&
+        !build_native_lib_list_push(libs, canon, bin_path,
+                                    iface.meta.module_id, abi_symbol,
+                                    is_dynamic, anh_sha, bin_sha)) {
       fprintf(stderr, "anlangc: out of memory\n");
       anl_buf_free(&anh_raw);
       free(canon);
       rc = 1;
       break;
+    }
+    if (iface.meta.dep_count > 0u) {
+      native_dep_stack dstack;
+      memset(&dstack, 0, sizeof dstack);
+      if (!native_dep_stack_push(&dstack, iface.meta.module_id)) {
+        rc = 1;
+        anl_buf_free(&anh_raw);
+        free(canon);
+        break;
+      }
+      char dep_base[1024];
+      native_path_dir_of(bin_path, dep_base, sizeof dep_base);
+      if (collect_native_dep_list(arena, &iface.meta, dep_base, &dstack,
+                                  libs) != 0) {
+        rc = 1;
+        anl_buf_free(&anh_raw);
+        free(canon);
+        break;
+      }
     }
     anl_buf_free(&anh_raw);
     free(canon);
@@ -8323,6 +8914,107 @@ done:
   anl_diag_list_free(&diags);
   anl_buf_free(&raw);
   return rc;
+}
+
+static int collect_native_dep_list(anl_arena *arena,
+                                   const anl_dual_meta *meta,
+                                   const char *base_dir,
+                                   native_dep_stack *stack,
+                                   build_native_lib_list *libs) {
+  for (size_t i = 0; i < meta->dep_count; ++i) {
+    const anl_dual_dep *dep = &meta->deps[i];
+    if (native_dep_stack_has(stack, dep->module_id)) {
+      fprintf(stderr, "native dependency cycle: %s\n", dep->module_id);
+      return 1;
+    }
+    char bin_path[2048];
+    char lerr[512];
+    lerr[0] = '\0';
+    if (!native_locate_dep_binary(base_dir, dep->module_id, dep->contract_hash,
+                                  dep->codegen_hash, bin_path,
+                                  sizeof bin_path, lerr, sizeof lerr)) {
+      fprintf(stderr, "native dependency check failed: %s\n", lerr);
+      return 1;
+    }
+    anl_dual_meta dmeta;
+    char merr[512];
+    merr[0] = '\0';
+    anl_status st = anl_dual_read_object_meta(arena, bin_path, &dmeta, merr,
+                                               sizeof merr);
+    if (st != ANL_OK) {
+      fprintf(stderr, "native dependency check failed: %s: %s\n", bin_path,
+              merr);
+      return 1;
+    }
+    st = anl_dual_meta_compatible(&dmeta, merr, sizeof merr);
+    if (st != ANL_OK) {
+      fprintf(stderr, "native dependency ABI mismatch: %s: %s\n", bin_path,
+              merr);
+      return 1;
+    }
+    if (dmeta.module_id == NULL ||
+        strcmp(dmeta.module_id, dep->module_id) != 0 ||
+        !native_hex_equal_ci(dmeta.contract_hash, dep->contract_hash) ||
+        !native_hex_equal_ci(dmeta.codegen_hash, dep->codegen_hash)) {
+      fprintf(stderr, "native dependency mismatch: %s\n", bin_path);
+      return 1;
+    }
+    bool already = false;
+    for (size_t li = 0; li < libs->len; ++li) {
+      if (libs->items[li].module_id != NULL &&
+          strcmp(libs->items[li].module_id, dep->module_id) == 0) {
+        already = true;
+        break;
+      }
+    }
+    if (already) continue;
+    char *abi_symbol = anl_dual_abi_symbol(arena, &dmeta);
+    if (abi_symbol == NULL) {
+      fprintf(stderr, "anlangc: invalid native dependency metadata\n");
+      return 1;
+    }
+    char canon_key[512];
+    int kn = snprintf(canon_key, sizeof canon_key, "native-dep:%s",
+                      dep->module_id);
+    if (kn <= 0 || (size_t)kn >= sizeof canon_key) {
+      fprintf(stderr, "anlangc: native dependency module id is too long\n");
+      return 1;
+    }
+    char dep_key[512];
+    snprintf(dep_key, sizeof dep_key, "%s:%s:%s", dep->module_id,
+             dep->contract_hash, dep->codegen_hash);
+    char dep_sha[65];
+    native_sha256_bytes((const unsigned char *)dep_key, strlen(dep_key),
+                        dep_sha);
+    anl_buf bin_raw;
+    anl_buf_init(&bin_raw);
+    if (read_file(bin_path, &bin_raw) != ANL_OK) {
+      anl_buf_free(&bin_raw);
+      fprintf(stderr, "native dependency check failed: cannot read %s\n",
+              bin_path);
+      return 1;
+    }
+    char bin_sha[65];
+    native_sha256_bytes(bin_raw.data, bin_raw.len, bin_sha);
+    anl_buf_free(&bin_raw);
+    bool is_dynamic = path_has_suffix(bin_path, ".anl.so");
+    if (!build_native_lib_list_push(libs, canon_key, bin_path,
+                                    dmeta.module_id, abi_symbol, is_dynamic,
+                                    dep_sha, bin_sha)) {
+      fprintf(stderr, "anlangc: out of memory\n");
+      return 1;
+    }
+    if (!native_dep_stack_push(stack, dep->module_id)) {
+      fprintf(stderr, "native dependency nesting is too deep\n");
+      return 1;
+    }
+    char subdir[1024];
+    native_path_dir_of(bin_path, subdir, sizeof subdir);
+    int rc = collect_native_dep_list(arena, &dmeta, subdir, stack, libs);
+    native_dep_stack_pop(stack);
+    if (rc != 0) return rc;
+  }
+  return 0;
 }
 
 static int build_native_lib_cmp(const void *a, const void *b) {
@@ -8843,7 +9535,9 @@ static int run_file(const char *path, const char *entry,
   return exit_code;
 }
 
-static bool append_ir_meta_constant(anl_buf *ll, const anl_buf *meta) {
+static bool append_ir_meta_constant(anl_buf *ll, const anl_buf *meta,
+                                     const char *const *guard_syms,
+                                     size_t guard_count) {
   size_t total = meta->len + 1u;
   char head[256];
   int hn = snprintf(head, sizeof head,
@@ -8865,16 +9559,48 @@ static bool append_ir_meta_constant(anl_buf *ll, const anl_buf *meta) {
       if (!anl_buf_append(ll, esc, 3u)) return false;
     }
   }
-  return anl_buf_append(
-      ll,
-      "\\00\", section \".anlmeta\", align 1\n"
-      "@llvm.compiler.used = appending global [1 x ptr] "
-      "[ptr @anl_module_meta], section \"llvm.metadata\"\n",
-      strlen("\\00\", section \".anlmeta\", align 1\n"
-             "@llvm.compiler.used = appending global [1 x ptr] "
-             "[ptr @anl_module_meta], section \"llvm.metadata\"\n"));
+  if (!anl_buf_append(ll, "\\00\", section \".anlmeta\", align 1\n",
+                      strlen("\\00\", section \".anlmeta\", align 1\n"))) {
+    return false;
+  }
+  for (size_t i = 0; i < guard_count; ++i) {
+    const char *sym = guard_syms != NULL ? guard_syms[i] : NULL;
+    if (sym == NULL) return false;
+    if (!anl_buf_append(ll, "@", 1u) ||
+        !anl_buf_append(ll, sym, strlen(sym)) ||
+        !anl_buf_append(ll, " = external global i8\n",
+                        strlen(" = external global i8\n"))) {
+      return false;
+    }
+    char line[512];
+    int ln = snprintf(line, sizeof line,
+                      "@__anl_abi_dep_ref_%zu = private global ptr @%s\n",
+                      i, sym);
+    if (ln <= 0 || (size_t)ln >= sizeof line ||
+        !anl_buf_append(ll, line, (size_t)ln)) {
+      return false;
+    }
+  }
+  char used_head[160];
+  int un = snprintf(used_head, sizeof used_head,
+                    "@llvm.compiler.used = appending global [%zu x ptr] "
+                    "[ptr @anl_module_meta",
+                    guard_count + 1u);
+  if (un <= 0 || (size_t)un >= sizeof used_head ||
+      !anl_buf_append(ll, used_head, (size_t)un)) {
+    return false;
+  }
+  for (size_t i = 0; i < guard_count; ++i) {
+    char ref[96];
+    int rn = snprintf(ref, sizeof ref, ", ptr @__anl_abi_dep_ref_%zu", i);
+    if (rn <= 0 || (size_t)rn >= sizeof ref ||
+        !anl_buf_append(ll, ref, (size_t)rn)) {
+      return false;
+    }
+  }
+  return anl_buf_append(ll, "], section \"llvm.metadata\"\n",
+                        strlen("], section \"llvm.metadata\"\n"));
 }
-
 static int anl_library_emit(const char *input, const char *out_path,
                             const char *final_output, const char *anh_path,
                             bool debug, const char *cpu, bool shared) {
@@ -8953,6 +9679,23 @@ static int anl_library_emit(const char *input, const char *out_path,
   meta.codegen_hash = codegen;
   meta.exports = ninfo.exports;
   meta.export_count = ninfo.export_count;
+  anl_dual_dep meta_deps[64];
+  if (ninfo.dep_count > 64u) {
+    fprintf(stderr, "anlangc: too many native module dependencies\n");
+    anl_buf_free(&anh_out);
+    anl_buf_free(&raw);
+    anl_buf_free(&lowered);
+    anl_diag_list_free(&diags);
+    anl_arena_destroy(&arena);
+    return 1;
+  }
+  for (size_t i = 0; i < ninfo.dep_count; ++i) {
+    meta_deps[i].module_id = ninfo.deps[i].module_id;
+    meta_deps[i].contract_hash = ninfo.deps[i].contract_hash;
+    meta_deps[i].codegen_hash = ninfo.deps[i].codegen_hash;
+  }
+  meta.deps = ninfo.dep_count > 0u ? meta_deps : NULL;
+  meta.dep_count = ninfo.dep_count;
 
   const anl_core_module *effective =
       program != NULL ? anl_checked_program_module(program) : NULL;
@@ -8978,6 +9721,22 @@ static int anl_library_emit(const char *input, const char *out_path,
   ncfg.abi_symbols = abi_symbols;
   ncfg.abi_symbol_count = 1u;
   ncfg.abi_define = true;
+  const char *abi_imports[64];
+  size_t abi_import_count = 0u;
+  for (size_t i = 0; i < ninfo.dep_count; ++i) {
+    const char *sym = ninfo.deps[i].abi_symbol;
+    if (sym == NULL || strcmp(sym, abi_symbol) == 0) continue;
+    bool dup = false;
+    for (size_t j = 0; j < abi_import_count; ++j) {
+      if (strcmp(abi_imports[j], sym) == 0) {
+        dup = true;
+        break;
+      }
+    }
+    if (!dup) abi_imports[abi_import_count++] = sym;
+  }
+  ncfg.abi_import_symbols = abi_import_count > 0u ? abi_imports : NULL;
+  ncfg.abi_import_symbol_count = abi_import_count;
   anl_llvm_debug dbg;
   memset(&dbg, 0, sizeof dbg);
   char dbg_dir[4096], dbg_name[4096];
@@ -9041,7 +9800,10 @@ static int anl_library_emit(const char *input, const char *out_path,
     ll = with_src;
   }
   status = anl_dual_meta_format(&arena, &meta, &meta_text);
-  if (status != ANL_OK || !append_ir_meta_constant(&ll, &meta_text)) {
+  if (status != ANL_OK ||
+      !append_ir_meta_constant(&ll, &meta_text,
+                               ncfg.abi_import_symbols,
+                               ncfg.abi_import_symbol_count)) {
     fprintf(stderr, "anlangc: cannot embed native module metadata\n");
     anl_buf_free(&meta_text);
     anl_buf_free(&ll);
@@ -9077,10 +9839,12 @@ static int anl_library_emit(const char *input, const char *out_path,
   if (!ir_ok) {
     fprintf(stderr, "anlangc: cannot write temporary IR file\n");
   } else {
-    char *argv[32];
+    char *argv[192];
     int ai = 0;
     char march[64];
     char soname_arg[1200];
+    char dep_rpath[64][1050];
+    size_t dep_rpath_count = 0u;
     argv[ai++] = (char *)clang_command();
     argv[ai++] = debug ? "-O0" : "-O2";
     if (debug) argv[ai++] = "-g";
@@ -9142,6 +9906,29 @@ static int anl_library_emit(const char *input, const char *out_path,
       argv[ai++] = "-x";
       argv[ai++] = "ir";
       argv[ai++] = tmpl;
+      bool have_dyn_dep = false;
+      for (size_t i = 0; i < ninfo.dep_count; ++i) {
+        if (ninfo.deps[i].dynamic) have_dyn_dep = true;
+      }
+      if (have_dyn_dep) {
+        argv[ai++] = "-x";
+        argv[ai++] = "none";
+      }
+      for (size_t i = 0; i < ninfo.dep_count && ai < 170; ++i) {
+        if (!ninfo.deps[i].dynamic) continue;
+        argv[ai++] = ninfo.deps[i].bin_path;
+        char ddir[1024];
+        native_path_dir_of(ninfo.deps[i].bin_path, ddir, sizeof ddir);
+        if (ddir[0] != '\0' && dep_rpath_count < 64u) {
+          int rn = snprintf(dep_rpath[dep_rpath_count],
+                            sizeof dep_rpath[dep_rpath_count],
+                            "-Wl,-rpath-link,%s", ddir);
+          if (rn > 0 &&
+              (size_t)rn < sizeof dep_rpath[dep_rpath_count]) {
+            argv[ai++] = dep_rpath[dep_rpath_count++];
+          }
+        }
+      }
       argv[ai++] = "-lm";
       argv[ai++] = "-ldl";
       argv[ai++] = "-lpthread";

@@ -1,9 +1,9 @@
 # 双 ABI：C ABI 与 AnLang 原生二进制接口
 
-- 状态：阶段 2 静态 ABI 切片 + 阶段 3 `.anl.so` 动态库与独立共享运行时/显式加载器垂直切片（native ABI v1；Linux ELF64 基线）
+- 状态：阶段 2 静态 ABI 切片 + 阶段 3 `.anl.so` 动态库与独立共享运行时/显式加载器垂直切片 + 原生模块 `.anh` 依赖/传递链接切片（native ABI v1；Linux ELF64 基线）
 - 日期：2026-12-22
 - 关联：[issue #109](https://github.com/Antruly/AnLangCode/issues/109)、[编译器设计](COMPILER.md)、[C 互操作与动态库](C_FFI.md)、[命名规范](../anlang/docs/NAMING.md)
-- 测试：`make dual-abi-test`（`tests/dual_abi_smoke.py`）、`make dual-abi-dynamic-test`（`tests/dual_abi_dynamic_smoke.py`）、`make native-module-test`（`tests/native_module_runtime_smoke.py`）、`make native-module-import-test`（`tests/native_module_import_smoke.py`）、`make anla-cli-test`（`tests/anla_cli_smoke.py`）、`make consistency-test`
+- 测试：`make dual-abi-test`（`tests/dual_abi_smoke.py`）、`make dual-abi-dynamic-test`（`tests/dual_abi_dynamic_smoke.py`）、`make native-module-test`（`tests/native_module_runtime_smoke.py`）、`make native-module-import-test`（`tests/native_module_import_smoke.py`）、`make native-module-abi-dep-test`（`tests/native_module_abi_dep_smoke.py`）、`make anla-cli-test`（`tests/anla_cli_smoke.py`）、`make consistency-test`
 
 ## 1. 状态矩阵
 
@@ -23,7 +23,8 @@
 | `.anl.so` 运行时 `dlopen` 类型化加载器/卸载生命周期 | 已完成 | `lib.open` 打开 `.anl.so` 路径时读取并校验内嵌 `.anlmeta`（ABI/layout/target/compiler/contract/codegen 与导出集）并解析 ABI 守卫符号；`lib.symbol` 的显式类型形式解析导出符号（标量 ABI 签名），`lib.close` 卸载；不透明句柄拒绝伪造/过期/重复关闭，卸载后调用由验证器与运行时守卫 `anl_module_require_active` 双重拒绝；解释器与原生后端一致 |
 | `.anla` 归档打包 CLI（`anlangc anla`） | 已完成 | `anla create/list/extract`：把 `.anlo`/`.anh`/`anla.manifest` 按固定顺序与固定时间戳（mtime 0、uid/gid 0、mode 100644）确定性打包为标准 ar 归档并写入尺寸与 SHA-256 校验和；`list`/`extract` 严格校验格式版本、ABI/契约元数据、校验和与成员路径，支持 `--json` 与稳定退出码；`build` 消费带清单的 `.anla` 时校验清单，保留无清单旧式手工 ar 兼容；`make anla-cli-test` 覆盖正反例、两次打包 SHA-256 一致与 ASan/LSan |
 | 跨模块泛型/模板原生导出 | 未实现（明确拒绝） | v1 拒绝公开泛型类型/函数；私有泛型也不进入接口 |
-| 原生模块自身 import 其他模块 | 已完成（v1 `.anl` 源码导入） | v1 原生模块可 `(import ...)` 纯 AnLang stdlib 模块（如 `std/string.anl`、`std/io.anl`）与普通 `.anl` 源码模块（含传递导入）；导入声明在展开期按模块命名空间改写并全部编译进当前模块，产物自包含且不导出导入符号，`.anh` 接口仅保留根模块公开声明（无 import 模块字节不变）；仍拒绝 `.anh` 原生接口导入、协程与公开泛型（见 §2.7 与 `make native-module-import-test`）。消费方 `.anl` 可同时导入 `.anl`、`.anh` 静态/动态库与 `.anl` 源码 |
+| 原生模块自身 import 其他模块 | 已完成（v1 `.anl` 源码导入 + 原生 `.anh` 依赖） | v1 原生模块可 `(import ...)` 纯 AnLang stdlib 模块（如 `std/string.anl`、`std/io.anl`）与普通 `.anl` 源码模块（含传递导入）；导入声明在展开期按模块命名空间改写并全部编译进当前模块，产物自包含且不导出导入符号，`.anh` 接口仅保留根模块公开声明（无 import 模块字节不变）。原生模块还可 `(import "dep.anh" ...)` 消费带二进制（`.anlo`/`.anla`/`.anl.so`）的原生接口，详见 §2.7 与 `make native-module-abi-dep-test`；仍拒绝协程与公开泛型（`make native-module-import-test` 覆盖 `.anl` 源码/stdlib 导入）。消费方 `.anl` 可同时导入 `.anl`、`.anh` 静态/动态库与 `.anl` 源码 |
+| 原生模块 `.anh` 库依赖（库依赖库/传递链接） | 已完成（静态/动态传递链接） | 生成 `dep.anh` 的模块 B 在其 `.anh` 记录可选 `(deps ...)`（模块 ID + 依赖 contract/codegen 哈希），B 二进制 `.anlmeta` 记录对应 `dep=` 行；`anh --native`/`anh --check`/`anlo`/`build --anl-shared` 校验依赖 `.anh` 与二进制元数据一致后生成，`anh --check`/消费方构建按 contract/codegen 传递解析依赖二进制（不需要依赖源码或依赖 `.anh`）。静态链消费方把 B 与依赖对象/归档一并链接；动态链 B `.anl.so` 以 `DT_NEEDED` + `RUNPATH $ORIGIN` 依赖动态库并引用其 ABI 守卫符号，静态依赖由最终可执行文件解析。缺失/不匹配/篡改/环依赖均拒绝，`make native-module-abi-dep-test`（`tests/native_module_abi_dep_smoke.py`，标记 `NATIVE_MODULE_ABI_DEP_OK`）覆盖 |
 | 解释器直接执行 `.anh` + `.anlo`/`.anl.so` | 不支持（明确诊断） | `run` 对原生导入给出明确错误；`build`/`native-run` 走 LLVM 后端 |
 | Windows / macOS 目标 | 未实现（原生 ABI 基线仅 Linux） | 原生 `.anh`/`.anlo`/`.anl.so` 元数据与布局校验仅接受 `x86_64-pc-linux-gnu` ELF64，`--anl-shared` 拒绝非 Linux 目标；`--target windows` 的 `emit-llvm`/可执行文件/C ABI `--shared` 属于 Windows 目标切片（见 [WINDOWS.md](WINDOWS.md)），不改变原生 ABI 基线；`--target windows anlo` 虽可产出 COFF 对象，但其 `.anh`/`.anlmeta` 目标元数据仍固定为 Linux，因此不作为受支持的原生 ABI 目标；macOS Mach-O 未实现 |
 | 可复现构建清单 / 签名 / 供应链校验 | 部分完成（清单已落地） | 仅同工具链哈希绑定与 ABI 守卫符号；确定性构建清单已由 `build --repro-manifest FILE` / `verify-repro-manifest` 与 `make repro-manifest-test`（`docs/REPRODUCIBLE_BUILDS.md`）提供（编译器/clang 身份、源文件展开哈希与文件列表、目标 triple/datalayout、debug/release 模式声明、产物 SHA-256/字节数，跨输出目录/TMPDIR 一致，篡改产物/清单/源文件拒绝）；尚未提供签名或密钥信任链 |
@@ -65,6 +66,13 @@ anlangc check app.anl
 anlangc build app.anl -o app
 anlangc native-run app.anl
 
+# 原生模块依赖原生接口：libb.anl 导入 liba.anh（liba 二进制存在）
+# B 的 .anh 记录 (deps (dep demo.a ...))，B 二进制内嵌 dep= 元数据
+anlangc anlo liba.anl -o liba.anlo --anh liba.anh
+anlangc anlo libb.anl -o libb.anlo --anh libb.anh
+# 消费方只导入 libb.anh；liba 二进制（.anlo/.anla/.anl.so）由 B 元数据传递解析
+anlangc build app.anl -o app
+
 # 确定性 .anla 归档打包、校验列表与安全解包
 anlangc anla create libfoo.anlo --anh libfoo.anh -o libfoo.anla
 anlangc anla create libfoo.anlo --anh libfoo.anh --json   # 默认输出 libfoo.anla（当前目录）
@@ -98,7 +106,8 @@ anlangc anh --check lib.anh lib.anl
 - 模块只包含公开、非泛型、非 `main` 的类型与函数；`(private)` 声明与原生模块导入的 `.anl` 模块声明均不进入接口（导入声明只参与当前模块编译，见 §2.7）。
 - 类型规范化保留 `struct`/`enum`/`opaque`、`(repr c [packed])`、字段与变体；函数规范化保留 `regions`/`outlives`/`safety`/`export c`/`doc`。
 - **公开常量段**：模块存在公开顶层常量时，在 `(abi ...)` 与 `(types ...)` 之间输出确定性的可选 `(consts ...)` 段，每项为求值后的 `(const NAME TYPE VALUE)`（类型限整数标量/`f32`/`f64`/`bool`/`string`，值按规范字面量格式化并以名称字典序排序）；`(private)` 常量不导出，无公开常量时不输出该段且既有 `.anh` 字节不变。导入侧解析并校验该段，将常量类型与求值带入消费方展开与检查，不支持的常量形态报稳定 `E_UNSUPPORTED`，重复名报 `E_DUPLICATE_NAME`；仅含常量/类型而无函数导出的 `.anh` 导入不要求伴随二进制库。传统无 `(abi ...)` `.anh` 接口同样支持该可选段并可在 `import` 中读取常量（含 traits/impls/templates 的接口导入仍明确拒绝）。
-- **契约哈希**：对去掉 `  (abi ...)\n` 整行后的规范接口正文（即旧格式 `.anh` 字节）计算 SHA-256；正文包含可选 `(consts ...)` 段，因此常量类型/值变化会改变契约哈希。函数正文变化不改变契约哈希。
+- **依赖段（可选）**：原生模块导入其他原生 `.anh`（且依赖存在函数导出）时，在 `(abi ...)` 之后、`(consts ...)` 之前输出确定性的 `(deps ...)` 段，每项为 `(dep MODULE (contract "<sha256>") (codegen "<sha256>"))`（按模块 ID 字典序排序、唯一、不可自依赖）；无原生依赖的模块不输出该段且 `.anh` 字节不变。导入侧严格校验依赖项结构、哈希、排序/唯一/自依赖与模块记录，`anh --check`/构建期与 `.anlmeta` 依赖集交叉校验；依赖项包含在契约哈希正文中，因此依赖接口 contract/codegen 变化会改变当前模块 `.anh` 与契约哈希。
+- **契约哈希**：对去掉 `  (abi ...)\n` 整行后的规范接口正文（即旧格式 `.anh` 字节）计算 SHA-256；正文包含可选 `(deps ...)` 与 `(consts ...)` 段，因此依赖/常量变化会改变契约哈希。函数正文变化不改变契约哈希。
 - **代码生成哈希**：v1 无公开泛型模板，固定为空输入 SHA-256；后续用于公开模板/可内联定义，单独正文变化不改变它。
 - 导入侧校验：结构、类型/函数签名、`contract-hash` 自洽、ABI/布局版本、目标、编译器版本；任何不一致拒绝并给出 `[DUAL_ABI]` 诊断。
 
@@ -120,12 +129,13 @@ target=x86_64-pc-linux-gnu
 compiler=0.1.0
 contract=<契约哈希>
 codegen=<代码生成哈希>
+dep=demo.a:<依赖契约哈希>:<依赖代码生成哈希>
 export=add2
 export=point_sum
 ...
 ```
 
-链接前有界读取 ELF `.anlmeta`（或 `ar` 归档中携带 `.anlmeta` 的对象成员），校验模块 ID、ABI/布局/目标/编译器版本、契约哈希、代码生成哈希与导出集合。伪造/篡改 `.anh` 或 `.anlo` 无法互相“洗白”。
+链接前有界读取 ELF `.anlmeta`（或 `ar` 归档中携带 `.anlmeta` 的对象成员），校验模块 ID、ABI/布局/目标/编译器版本、契约哈希、代码生成哈希、导出集合与可选 `dep=` 依赖集合（模块 ID/契约/代码生成哈希）。伪造/篡改 `.anh` 或 `.anlo` 无法互相“洗白”；依赖元数据被篡改、缺失或与接口不一致均以 `native library mismatch`/`dependency ... mismatch` 拒绝。
 
 ### 2.3 共享 runtime 状态
 
@@ -150,18 +160,22 @@ export=point_sum
 - 共享 runtime 状态：`.anl.so`、静态 `.anlo` 与最终可执行文件都在 native 模式把后端 helper 与全局状态（`anl_str_head`、`anl_bytes_live_head`、锁等）发射为默认可见的 `linkonce_odr` 符号，ELF 动态链接的符号解析使可执行文件或首个依赖库的定义抢占其余副本，从而同进程只有一个字符串 arena / bytes 活链表；跨 `.so` 传递 `string`/`bytes` 句柄并跨库释放有效。runtime provider 符号（`anl_crypto_*`、`anl_zlib_*` 等）由 `libanlangrt.so.1` 提供；宿主可执行文件在有动态原生导入时仍以 `--whole-archive libanlangrt.a --no-whole-archive` 与 `--export-dynamic` 链接以参与跨库状态合并。ASan/LSAN（`LD_PRELOAD`）覆盖动态库调用、跨库释放与显式加载/卸载路径。
 - 缓存：`--anl-shared` 与其他 build kind 分开进入 `.anlcache` 指纹（`kind=anl-shared`），并校验伴随 `.anh` 存在；`--force` 强制重建。
 - 与 C ABI 共存：同一源码可同时产出 C ABI `.so`/`.anla` 与原生 `.anl.so`；`.anl.so` 中的 `(export c)` 别名可被 C/`dlopen`/`ctypes` 直接调用。
-- 当前限制：原生 ABI 仅支持 `x86_64-pc-linux-gnu` ELF64（`--anl-shared` 拒绝 Windows 目标；`--target windows` 仅覆盖编译器/可执行文件/C ABI `--shared` 的 COFF 路径，`anh --native`/`anlo` 的目标元数据仍固定为 Linux，macOS 未实现）；v1 原生模块支持导入纯 `.anl` 源码/stdlib 模块（编译期内联并自包含，导入符号不导出），但仍拒绝 `.anh` 原生接口导入、协程与公开泛型；`.anl.so` 不静态嵌入 `libanlangrt.a`，而是 `DT_NEEDED` 独立的 `libanlangrt.so.1`（未随 `.so` 同目录/`LD_LIBRARY_PATH` 部署时由加载器报告缺失）；显式加载器的类型化符号仅支持标量整数/布尔/浮点参数与返回（`unit` 仅返回），未提供签名验证与跨进程隔离。
+- 库依赖库：`--anl-shared` 构建 B 导入 A 原生接口时，若依赖二进制为 `.anl.so`，B 以 `DT_NEEDED liba.anl.so` + `RUNPATH $ORIGIN` 链接并在 IR 中引用 A 的 ABI 守卫符号（运行时替换不匹配接口的 A 被加载器拒绝）；若依赖为静态 `.anlo`/`.anla`，B 不把静态依赖嵌入 `.anl.so`（避免 `.anlmeta` 段冲突），而是保留未定义依赖符号与守卫引用，由消费方最终可执行文件链接 A 对象并提供符号（需 `--export-dynamic`，构建消费者时自动启用）。`anlo` 输出同理保留未定义依赖符号/守卫引用，由最终消费者传递链接；依赖元数据记录在 B `.anh`/`.anlmeta`，依赖源码与 A `.anh` 均不需要。
+- 当前限制：原生 ABI 仅支持 `x86_64-pc-linux-gnu` ELF64（`--anl-shared` 拒绝 Windows 目标；`--target windows` 仅覆盖编译器/可执行文件/C ABI `--shared` 的 COFF 路径，`anh --native`/`anlo` 的目标元数据仍固定为 Linux，macOS 未实现）；v1 原生模块支持导入纯 `.anl` 源码/stdlib 模块（编译期内联并自包含，导入符号不导出）以及带二进制依赖的原生 `.anh` 接口（见 §2.7），仍拒绝协程与公开泛型；`.anl.so` 不静态嵌入 `libanlangrt.a`，而是 `DT_NEEDED` 独立的 `libanlangrt.so.1`（未随 `.so` 同目录/`LD_LIBRARY_PATH` 部署时由加载器报告缺失）；显式加载器的类型化符号仅支持标量整数/布尔/浮点参数与返回（`unit` 仅返回），未提供签名验证与跨进程隔离。
 
-### 2.7 原生模块 import（`.anl` 源码导入）
+### 2.7 原生模块 import（`.anl` 源码导入与 `.anh` 原生依赖）
 
 `anh --native`、`anlo` 与 `build --anl-shared` 生成的 v1 原生模块支持 `(import "..." (only ...))` 导入纯 AnLang stdlib 模块（如 `std/string.anl`、`std/io.anl`）与普通 `.anl` 源码模块（相对/绝对路径，沿用现有 `ANLANG_INCLUDE_PATH`、祖先 `lib/std` 与 `anlang.toml` 解析规则）：
 
 - 导入声明在展开期按模块命名空间改写（`<module>__<name>`）并全部编译进当前模块，生成的原生对象/动态库自包含，不产生指向导入模块的未定义符号（仅保留 `libanlangrt.so.1` 的 runtime provider 依赖）；导入模块的 `(export c)` 别名不会进入导入方动态导出表。
 - 导入模块的公开函数/类型/常量不会进入当前模块的 `.anh` 接口；接口仍只规范化根模块自身公开、非泛型、非 `main` 的类型与函数以及可选公开常量段。无 `import` 模块的 `.anh` 输出保持逐字节不变。导入函数在 `.anl.so`/`.anlo` 中为 internal 链接，`readelf -d`/`nm -D` 仅见根模块导出与 ABI 守卫符号。
-- 导入图递归扫描并拒绝原生 ABI v1 不支持的构造（协程、公开泛型、公开 trait/impl、trait 对象签名）以及 `.anh` 原生接口导入（仅允许 `.anl` 源码模块）；稳定诊断沿用 `native module <path>: ... not supported in native ABI v1` 文案，未知/不可读导入沿用前端 `ANL-IMPORT` 诊断。
-- 效果/unsafe/所有权/类型检查在展开后的完整模块上进行，跨导入调用同样受声明 effects 与 `unsafe` 上下文约束，违规报 `E_EFFECT_MISMATCH`/`E_UNSAFE_CONTEXT` 等。
-- `anh --check`、消费方 `.anh` 导入验证与构建期契约校验继续按根接口计算 `contract-hash`；仅修改函数体或导入模块实现不改变接口与契约哈希，根接口签名变更导致 `anh --check` 失败，旧 `.anh` 与不匹配 `.anl.so` 在消费方构建期以 `native library mismatch`/`contract hash mismatch` 拒绝。
-- `make native-module-import-test`（`tests/native_module_import_smoke.py`，成功标记 `NATIVE_MODULE_IMPORT_OK`）覆盖正例 typed loader 解释器/原生对拍、stdlib 与 `.anl` 源码导入、无 import `.anh` 字节锁定、ELF 导出/未定义符号隐藏、未知模块、跨导入 effect/unsafe 违例、契约哈希不匹配、协程/公开泛型/`.anh` 导入拒绝、缺失 `libanlangrt.so.1` 与 ASan/LSan。
+- 导入图递归扫描并拒绝原生 ABI v1 不支持的构造（协程、公开泛型、公开 trait/impl、trait 对象签名）；稳定诊断沿用 `native module <path>: ... not supported in native ABI v1` 文案，未知/不可读导入沿用前端 `ANL-IMPORT` 诊断。
+- **原生 `.anh` 依赖（ABI-02）**：原生模块（`anh --native`/`anh --check`/`anlo`/`build --anl-shared`）可 `(import "dep.anh" (only ...))` 导入带 `(abi ...)` 的原生接口。扫描期解析并校验 `dep.anh` 结构/契约哈希/ABI/布局/目标/编译器版本，按现有查找顺序（`<stem>.anlo`、`lib<stem>.anla`、`lib<stem>.anlo`、`lib<stem>.anl.so`、`<stem>.anl.so`，再 `ANLANG_LIB_PATH`）定位依赖二进制，读取其 `.anlmeta` 并要求与 `.anh` 的模块 ID、ABI、契约/代码生成哈希、导出集与 `dep=` 依赖集一致；`.anh` 无函数导出时仍不要求二进制。依赖模块的 contract/codegen 写入当前模块 `.anh` 可选 `(deps ...)` 段与 `.anlmeta` `dep=` 行（二者必须一致），并纳入当前模块契约哈希；无依赖模块 `.anh` 字节不变。旧式无 `(abi ...)` `.anh` 导入在原生模块构建中仍以 `native interface ...` 诊断拒绝。
+- **传递链接与查找**：`anh --native`/`anh --check` 递归校验直接依赖的 `.anlmeta` 依赖链（重复模块 ID 判环，缺失/ABI 不匹配/contract 或 codegen 不匹配/篡改均失败且不写产物）；`anl_library_emit` 为 `anl-shared` 把直接动态依赖 `.anl.so` 作为链接输入（产生 `DT_NEEDED` + `RUNPATH $ORIGIN` 并引用依赖 ABI 守卫符号），静态依赖（`.anlo`/`.anla`）保留未定义符号与守卫引用由最终可执行文件链接解析。消费方 `build`/`native-run` 只导入 B 的 `.anh` 即可：构建收集器先校验 B `.anh` 与 B 二进制，再从其 `.anh`/二进制元数据读取 `dep=`，在 B `.anh`/二进制目录与 `ANLANG_LIB_PATH` 按命名候选和目录内 `.anlmeta` 模块/contract/codegen 匹配（`lib<stem>.anla`/`.anlo`/`.anl.so` 均支持）递归解析并去重 B 的依赖二进制，最终链接 B 与全部依赖（动态库 `--export-dynamic` 导出依赖符号，`.anla` 归档按现有路径暂存链接）；不需要依赖源码，也不需要依赖 `.anh`。依赖实现字节变化会使构建缓存指纹（`native.object` 哈希）失效并触发消费者重链；依赖接口契约变化改变 B `.anh` 契约哈希，旧 B `.anh` 与新 B 二进制在构建期以 `native library mismatch`/`contract hash mismatch` 拒绝。
+- 效果/unsafe/所有权/类型检查在展开后的完整模块上进行，跨导入调用同样受声明 effects 与 `unsafe` 上下文约束，违规报 `E_EFFECT_MISMATCH`/`E_UNSAFE_CONTEXT` 等；`.anh` 依赖函数签名/effects/safety/类型按 `.anh` 进入检查，不读取依赖源码或实现。
+- `anh --check`、消费方 `.anh` 导入验证与构建期契约校验继续按根接口计算 `contract-hash`（含可选 `deps` 段）；仅修改函数体、`.anl` 导入实现或依赖实现（契约不变）不改变接口与契约哈希，根接口签名或依赖契约变更导致 `.anh`/哈希变化，旧 `.anh` 与不匹配 `.anl.so` 在消费方构建期以 `native library mismatch`/`contract hash mismatch` 拒绝。
+- `make native-module-import-test`（`tests/native_module_import_smoke.py`，成功标记 `NATIVE_MODULE_IMPORT_OK`）覆盖正例 typed loader 解释器/原生对拍、stdlib 与 `.anl` 源码导入、无 import `.anh` 字节锁定、ELF 导出/未定义符号隐藏、未知模块、跨导入 effect/unsafe 违例、契约哈希不匹配、协程/公开泛型/缺失原生 `.anh` 依赖拒绝、缺失 `libanlangrt.so.1` 与 ASan/LSan。
+- `make native-module-abi-dep-test`（`tests/native_module_abi_dep_smoke.py`，成功标记 `NATIVE_MODULE_ABI_DEP_OK`）覆盖静态 `.anlo` 与 `.anla` 依赖链及动态 `.anl.so` 依赖链（`DT_NEEDED`/`RUNPATH $ORIGIN`/守卫引用）、仅保留 B `.anh`+B 二进制+依赖二进制（依赖 `.anh`/源码删除）、`anh --native`/`anh --check`/依赖段与 `.anlmeta` `dep=` 记录、跨目录确定性、依赖实现变更缓存失效/依赖契约变化、缺失/不匹配/tamper/ABI/环依赖拒绝、旧 `.anh` 与新二进制 mismatch 与 ASan/LSan。
 
 ### 2.6 显式类型化加载器（`lib.open` / `lib.symbol` / `lib.close`）
 
@@ -223,7 +237,8 @@ JSON 输出（`--json`，单行对象，字段顺序固定）：
 
 ## 3. 限制与安全边界
 
-- **v1 原生模块限制**：源模块可导入纯 `.anl` stdlib/源码模块（编译期内联自包含，仍拒绝 `.anh` 原生接口导入）、无协程、无公开泛型；`main` 不导出；原生 ABI 元数据/链接仅支持 `x86_64-pc-linux-gnu` ELF64；`--anl-shared` 仅支持 Linux ELF 目标（C ABI `--target windows --shared` 的 PE32+ DLL 路径独立，不属于本原生 ABI）。
+- **v1 原生模块限制**：源模块可导入纯 `.anl` stdlib/源码模块（编译期内联自包含）与带二进制的原生 `.anh` 接口（`deps`/`dep=` 元数据绑定并传递解析，仍需依赖二进制存在；旧式无 ABI `.anh` 导入拒绝）、无协程、无公开泛型；`main` 不导出；原生 ABI 元数据/链接仅支持 `x86_64-pc-linux-gnu` ELF64；`--anl-shared` 仅支持 Linux ELF 目标（C ABI `--target windows --shared` 的 PE32+ DLL 路径独立，不属于本原生 ABI）。
+- **原生模块依赖边界**：`.anh`/`.anlmeta` 只记录直接依赖模块 ID/契约/代码生成哈希，不记录依赖二进制路径或归档摘要哈希；传递依赖由消费者从依赖二进制的 `.anlmeta` 递归解析并在 `.anh`/二进制目录或 `ANLANG_LIB_PATH` 查找匹配模块/契约的 `.anlo`/`.anla`/`.anl.so`（多匹配按文件名排序确定）。静态依赖不嵌入 B 的 `.anlo`/`.anl.so`：`B.anl.so` 的静态依赖符号与守卫由最终可执行文件（链接依赖对象/归档并 `--export-dynamic`）解析，`anlo` 同理，因此交付 `B.anl.so` 供 `lib.open` 独立 `dlopen` 时必须同时提供动态依赖 `.so` 或把静态依赖链接进宿主可执行文件；动态依赖 `.so` 通过 `DT_NEEDED` + `$ORIGIN` 由加载器解析。依赖二进制被篡改（元数据 contract/codegen/ABI 改变）或缺失在构建/扫描期拒绝，但机器码本身的信任边界不变。
 - 消费方 `.anl` 仍可使用普通 `.anl` 源码导入（与 `.anh` 静态/动态导入混用）；`.anh` 导入的类型需在 `(only ...)` 中显式列出（与非公开类型导入规则一致）。
 - **预编译二进制是信任边界**：接口/元数据校验只证明 `.anh` 与 `.anlo`/`.anla`/`.anl.so` 声明的 ABI、布局、版本、契约哈希与导出集合一致，不重新证明机器码的内存安全或安全性（与 Rust rlib / 已编译依赖含 `unsafe` 的 crate 相同）。恶意或被篡改的 `.anl.so` 仍可执行任意机器码；哈希绑定与加载时 ABI 守卫符号只防误配与版本替换，不是签名或沙箱。
 - **ABI 守卫符号**：`anl_abi_v1_l1_<contract>_<codegen>` 在编译链接期与动态加载期阻止接口/契约不同的 `.so` 混入；同一契约下替换实现属于预期热更新，宿主必须像信任任何共享库更新一样信任该文件。查询/装载共享库路径（同目录 `$ORIGIN`、`LD_LIBRARY_PATH`、系统目录）与 C 动态库同样重要，不要从未受信任目录加载。
@@ -273,10 +288,16 @@ JSON 输出（`--json`，单行对象，字段顺序固定）：
 
 `tests/closures_fuzz_smoke.py`（`make closures-fuzz-test`，标记 `CLOSURES_FUZZ_OK`）的 `.anh` 接口语料同时覆盖传统与原生 `.anh`：4 个无闭包合法基线（传统函数-only/含结构体/含公开常量与原生含结构体）验证 `.anl` 消费方导入、确定性 IR/lower 与 `anh --check`，88 个拒绝用例覆盖公开接口闭包类型、畸形 `(closures ...)`/结构/版本/截断/类型/函数/常量与原生 ABI 元数据坏值（含 `contract-hash`/`abi`/`layout`/`target`/`compiler-version`/`codegen-hash`、未知/缺失字段、错误放置与重复 `(abi ...)`），以及 120 个固定种子变异；导入拒绝断言退出码 1、稳定诊断码与消息且不写 IR/二进制/缓存产物。该语料还锁定传统 `.anh --check` 含类型接口的比较修复（不再把 `struct`/`enum`/`opaque` 种类原子当作类型名）。
 
+`tests/native_module_abi_dep_smoke.py`（`make native-module-abi-dep-test`，标记 `NATIVE_MODULE_ABI_DEP_OK`）：
+
+- 正例：`liba.anl` 导出 `add2`，`libb.anl` 通过 `liba.anh` 导入并导出 `mul_add`，`liba`/`libb` 生成 `.anlo` 或 `.anl.so`；B `.anh` 含 `(deps (dep demo.liba (contract ...) (codegen ...)))`、B `.anlmeta` 含 `dep=demo.liba:<contract>:<codegen>`，`anh --native`/`anh --check`/`check`/`anlo`/`build --anl-shared` 通过且 B `.anh` 字节确定；静态消费方只保留 `libb.anh` + `libb.anlo` + `liba.anlo`（删除源码与 `liba.anh`）构建运行输出与参考值一致，`liba.anla` 归档依赖链同样可解析；动态链 `libb.anl.so` `readelf -d` 含 `NEEDED liba.anl.so`/`RUNPATH $ORIGIN`，`nm -D` 含 B 导出/守卫定义与 A 守卫/符号未定义引用，消费方只保留 `libb.anh` + `.so` + 运行时并运行通过；静态依赖实现变更（契约不变）使消费者缓存失效并重链、输出更新。
+- 负例：缺失依赖二进制在 `anh --native`/`anlo`/`build --anl-shared` 及消费方传递解析失败且不写产物；篡改 A `.anlo` 元数据 contract、ABI target；篡改 B `.anlo` `dep=` 模块、B `.anh` 依赖记录 / 旧 B `.anh` 与新 B 二进制 mismatch；环依赖（A 再导入 B `.anh` 的元数据回调本模块）拒绝。
+- 确定性：B `.anl.so` 与 B `.anh` 在不同输出目录构建逐字节/SHA-256 一致；ASan/LSan 在静态消费方可执行文件与 sanitized 编译器 `anh --native`/`check`/`anlo` 依赖路径上无报告。
+
 ## 5. 后续步骤
 
 1. **`.anla` 打包 CLI**：已完成 `anlangc anla create/list/extract`（见 2.5；确定性 ar、清单校验和、JSON/退出码、负例与 ASan/LSan）；后续可扩展多模块依赖清单、签名与归档内 runtime 聚合策略。
-2. **原生模块导入**：已完成 `.anl` 源码/stdlib 导入（编译期内联自包含、根接口过滤、导入符号隐藏，见 §2.7 与 `make native-module-import-test`）；后续可扩展 `.anh` 原生接口依赖与链接清单、拒绝环与缺失特征。
+2. **原生模块导入**：已完成 `.anl` 源码/stdlib 导入（编译期内联自包含、根接口过滤、导入符号隐藏，见 §2.7 与 `make native-module-import-test`）以及原生 `.anh` 接口依赖/传递链接（`.anh (deps ...)` + `.anlmeta dep=`、静态 `.anlo`/`.anla` 与动态 `.anl.so` 链、缺失/不匹配/篡改/环拒绝、消费方无需依赖源码或 `.anh`，见 §2.7 与 `make native-module-abi-dep-test`）；后续可扩展显式链接清单/版本约束、静态依赖嵌入 `.anl.so` 与依赖签名/校验和清单。
 3. **泛型策略**：库内预实例化导出或类型化模板跨模块单态化，补代码生成哈希语义与负例。
 4. **`.anl.so` 阶段 3 后续**：独立 `libanlangrt.so`（隐藏内部符号、SONAME `libanlangrt.so.1`、可复现、禁止库内静态嵌入 runtime）与显式 `dlopen` 类型化加载器/卸载生命周期（`lib.open`/`lib.symbol`/`lib.close` 校验 `.anlmeta` 与 ABI 守卫符号、stale/伪造句柄拒绝）已完成；`.anl.so` 构建、伴随 `.anh`、`DT_NEEDED` 消费、编译期元数据校验与加载时 ABI 守卫符号亦已完成。后续可扩展插件热替换与并发/性能对比、更多类型签名与签名验证。
 5. **平台**：原生 AnLang ABI 的 Windows `dllexport`/导入库/元数据段与 macOS Mach-O（当前仅 `x86_64-pc-linux-gnu` ELF64 为受支持基线）；C ABI `--target windows --shared` 的 PE32+ `.dll` 产物名与 dry-run 已在 `make win-native-test` 覆盖，但 Windows 宿主真实链接/DLL 消费仍标记 unverified，Windows 原生 ABI 与 macOS 尚未实现。

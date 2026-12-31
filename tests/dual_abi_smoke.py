@@ -574,16 +574,18 @@ with tempfile.TemporaryDirectory(prefix="anl-dualabi-") as td_raw:
        stdout_contains=b"anh check ok: demo.impmod")
     ok(["anlo", imp_src, "-o", tmp / "imp.anlo", "--anh", imp_anh],
        "native source import anlo")
+    missing_anh = tmp / "missingdep.anh"
+    missing_anh.write_bytes(anh_path.read_bytes())
     bad_imp = tmp / "bad_anhim.anl"
     bad_imp.write_text(f'''(anl 1 (module demo.badim)
-  (import "{anh_path}" (only add2))
+  (import "{missing_anh}" (only add2))
   (fn f (params) (ret i32) (effects)
     (return (call add2 (const i32 1) (const i32 2)))))
 ''')
-    bad(["anh", "--native", bad_imp], "native .anh import anh",
-        ["importing native .anh interface"])
-    bad(["anlo", bad_imp, "-o", tmp / "badim.anlo"], "native .anh import anlo",
-        ["importing native .anh interface"])
+    bad(["anh", "--native", bad_imp], "missing native .anh dependency anh",
+        ["native library not found"])
+    bad(["anlo", bad_imp, "-o", tmp / "badim.anlo"],
+        "missing native .anh dependency anlo", ["native library not found"])
 
     # 15. Library source removed: consumer still compiles/runs from .anh + .anlo.
     gone_dir = tmp / "gone"

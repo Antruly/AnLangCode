@@ -21,6 +21,12 @@
 #define ANL_DUAL_LAYOUT_VERSION 1
 #define ANL_DUAL_TARGET "x86_64-pc-linux-gnu"
 
+typedef struct anl_dual_dep {
+  const char *module_id;
+  const char *contract_hash;
+  const char *codegen_hash;
+} anl_dual_dep;
+
 typedef struct anl_dual_meta {
   const char *module_id;
   int abi_version;
@@ -31,11 +37,15 @@ typedef struct anl_dual_meta {
   const char *codegen_hash;
   const char **exports;
   size_t export_count;
+  /* Optional native module dependencies (module id + interface hashes). */
+  const anl_dual_dep *deps;
+  size_t dep_count;
 } anl_dual_meta;
 
 typedef struct anl_dual_interface {
   const char *module_id;
   anl_dual_meta meta;
+  const anl_sexpr *deps;
   const anl_sexpr *consts;
   const anl_sexpr *types;
   const anl_sexpr *functions;
