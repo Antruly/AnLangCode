@@ -192,6 +192,47 @@ vec/str/bytes helper blobs still emit `!tbaa` attachments
 the fix/whitelist decision (issue #1 direction C) must not be worked around
 by relaxing the scan.
 
+## Closure fuzz and negative-corpus gate
+
+`make closures-fuzz-test` (`tests/closures_fuzz_smoke.py`, marker
+`CLOSURES_FUZZ_OK` and human line `closures fuzz smoke ok`) is the stage 6
+closure fuzz / negative-corpus gate required by `docs/CLOSURES.md`. It is
+deterministic, Python-stdlib only and bounded in input size and runtime:
+
+- **Source corpus** (seed `0x5EED0F0C`): 100 fixed `.anl` cases for closure
+  grammar/type/effect/numeric boundaries and 120 fixed-seed byte/token
+  mutations of nine closure seeds (Copy, move, borrow, borrow-mut, unsafe,
+  zero-capture, mixed, nested and closure-type programs). Fixed cases cover
+  Copy/move/borrow/borrow-mut/unsafe captures, nested closures, malformed and
+  truncated capture/parameter lists, invalid types/effects, oversized
+  capture/parameter/effect lists, long identifiers and deep list nesting;
+  mutations include insert/delete/replace/truncate and raw byte edits. Every
+  rejected input must exit `1`, print no stdout program output, carry a stable
+  diagnostic code (`E_*` for language semantics, `FORMAT` for lexer/syntax
+  truncation), show no sanitizer/crash marker and write no IR/binary artifact.
+  Accepted controls and accepted mutants must emit byte-identical `emit-llvm`
+  output across two runs and deterministic `lower` output.
+- **Core `.anlir` malformed corpus**: 47 hand-written rejects covering closure
+  types (capture modes/arities/regions/rawptr/effects/safety/capture-env) and
+  `capture.env`, `closure.make`, `call.closure`, `closure.drop`,
+  `capture.get` and `capture.set` invalid forms/arities/types/slots, plus one
+  Core positive control. Every reject must exit `1` with a stable `E_*`
+  diagnostic code and no IR/binary artifact.
+- **Valid closure generator** (seed `0x5EED0F0D`): 14 bounded programs covering
+  zero-capture, Copy (snapshot), move (scalar and non-Copy struct), shared
+  borrow, mutable borrow (scalar and struct) and unsafe (Copy, rawptr, move)
+  captures. Each program is checked, run on the reference interpreter, built
+  and run natively with the `LD_PRELOAD` ASan/LSan environment used by the
+  other closure gates when `libasan` is available, and lowered twice for
+  byte-identical `emit-llvm` SHA-256 and `lower` output. A no-closure baseline
+  asserts exact `emit-llvm` and `.anh` SHA-256 bytes and absence of closure
+  tokens.
+
+Resource bounds: 5 s timeout per `anlangc check`, 180 s for native build/run,
+256 KiB combined output cap per command; the corpus is fixed-size (100 + 120
+source cases, 47 Core rejects, 14 valid programs). Local verification completed
+in roughly 7 seconds before adding sanitizer runtime overhead.
+
 ## Limitations
 
 - This is a deterministic mutation/differential gate, not a coverage-guided

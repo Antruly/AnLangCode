@@ -11,6 +11,21 @@ conventional commit subjects.
 
 ### Added
 
+- Closure fuzz and negative-corpus gate stage 6 (`docs/CLOSURES.md`,
+  `docs/SECURITY_TESTING.md`, `make closures-fuzz-test` /
+  `tests/closures_fuzz_smoke.py`, marker `CLOSURES_FUZZ_OK`): deterministic
+  fixed-seed generation and mutation of closure `.anl` source forms covering
+  Copy/move/borrow/borrow-mut/unsafe captures, nested closures, malformed and
+  truncated capture/parameter lists, invalid types/effects, oversized
+  length/depth boundaries and raw syntax truncation with stable rejection
+  diagnostics, no artifacts and deterministic `emit-llvm`/`lower` for accepted
+  inputs; malformed Core `.anlir` closure types and
+  `capture.env`/`closure.make`/`call.closure`/`closure.drop`/`capture.get`/
+  `capture.set` corpus with stable `E_*` rejects and no artifacts; bounded
+  valid closure program generator covering dual-backend parity, ASan/LSan
+  native runs, deterministic `emit-llvm` SHA-256 and no-closure IR/`.anh`
+  byte stability. Other stage 6 items such as closure call benchmarks and
+  binary-size gates remain pending.
 - Closure interop rejection contract and audit gate S4-a
   (`docs/CLOSURES.md`, `make closures-interop-test` /
   `tests/closures_interop_smoke.py`, marker `CLOSURES_INTEROP_OK`): negative

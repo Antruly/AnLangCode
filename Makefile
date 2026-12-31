@@ -363,6 +363,9 @@ closures-unsafe-test: all
 closures-interop-test: all
 	python3 tests/closures_interop_smoke.py
 
+closures-fuzz-test: all
+	python3 tests/closures_fuzz_smoke.py
+
 pattern-match-test: all
 	@$(MAKE) SANITIZE=1 build-san/anlangc
 	python3 tests/pattern_match_smoke.py

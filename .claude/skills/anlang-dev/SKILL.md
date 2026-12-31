@@ -29,6 +29,8 @@ make closures-move-test # S2 owned-capture/mutable-state closure dual-backend/AS
 make closures-borrow-test # S3a shared-borrow capture closure dual-backend/ASan gate (`tests/closures_borrow_smoke.py`, `CLOSURES_BORROW_OK`)
 make closures-borrow-mut-test # S3b-a mutable-borrow capture closure dual-backend/ASan gate (`tests/closures_borrow_mut_smoke.py`, `CLOSURES_BORROW_MUT_OK`)
 make closures-unsafe-test # S3c unsafe closure minimal slice dual-backend/ASan gate (`tests/closures_unsafe_smoke.py`, `CLOSURES_UNSAFE_OK`)
+make closures-interop-test # S4-a/S4-b closure interop rejection contract and cache/interface audit gate (`tests/closures_interop_smoke.py`, `CLOSURES_INTEROP_OK`)
+make closures-fuzz-test # S6 closure fuzz/negative-corpus and valid-program dual-backend/ASan gate (`tests/closures_fuzz_smoke.py`, `CLOSURES_FUZZ_OK`)
 make language-completion-test # audit docs/LANGUAGE_COMPLETION.md matrix refs, docs/CI sync and dual-backend positive/negative/gap probes
 make pattern-match-test # match expression vertical slice: enum payload/bool/int/string/wildcard/struct/result patterns, exhaustiveness/duplicate/unreachable diagnostics, binding types, dual-backend parity + ASan (`tests/pattern_match_smoke.py`)
 make coro-entry-test   # entry-file coro expansion, for/match/call statements, branch-local scopes, yield state preservation, negative diagnostics + ASan (`tests/coro_entry_smoke.py`)

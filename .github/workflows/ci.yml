@@ -212,6 +212,8 @@ jobs:
         run: make closures-unsafe-test
       - name: Closure interop rejection contracts and interface/cache audit gate
         run: make closures-interop-test
+      - name: Closure fuzz and negative-corpus gate
+        run: make closures-fuzz-test
       - name: Coroutine entry module, for/match/call and branch scope slice
         run: make coro-entry-test
       - name: Typed coroutine scalar types, typed slots, loop and ASan smoke
