@@ -64,6 +64,32 @@ conventional commit subjects.
   determinism and negative cases; docs/C_FFI.md, ANLBIND_FORMAT.md,
   AI_TOOLING.md, LANGUAGE_COMPLETION.md and bindgen.h are updated.
 
+- Offline C header bindgen callback support (ABI-01 / issue #109;
+  `src/ffi/bindgen.c`, `tests/bindgen_smoke.py`): `anlangc bindgen` now parses
+  C function-pointer typedefs (`typedef R (*cb)(P...);`), typedef alias chains,
+  direct callback parameters (`int f(int (*cb)(int), ...)`) and struct callback
+  fields (`void (*cb)(int);`), normalizing them to inline
+  `(fnptr (params ...) (ret ...))` types in `.anlbind` parameters, fields and
+  return types without leaking typedef names. Callback signatures are
+  restriction-matched to the existing FFI pipeline: scalar/enum/void/single-
+  level pointer parameters and void/scalar/pointer returns, at most 6
+  parameters and at most 3 when floating-point parameters are present; variadic
+  callbacks, nested function pointers, pointers to function pointers,
+  aggregate-by-value parameters/returns, arrays, bitfields and over-limit or
+  function-returning-function-pointer forms keep stable `E_UNSUPPORTED`/
+  `E_TYPE_INVALID`/`FORMAT` diagnostics. Function-pointer fields contribute
+  pointer size/alignment (8/8 on baseline x86-64 SysV) to `layout-check`
+  offsets and aggregate size, and generated callback bindings are consumed
+  end-to-end by `ffi-check`/`ffi-run`/`ffi-emit-llvm` with real clang-compiled
+  C callback libraries (scalar, floating-point, enum and void callbacks plus
+  callback-field struct layouts), dynamic and static archive linkage with
+  interpreter/native parity and tampered callback-signature/field-offset
+  rejections. `tests/bindgen_smoke.py` converts the old callback negatives into
+  positives and adds replacement callback boundary negatives while keeping
+  `BINDGEN_OK`; `docs/C_FFI.md`, `docs/ANLBIND_FORMAT.md`,
+  `docs/AI_TOOLING.md`, `docs/LANGUAGE_COMPLETION.md`, `BACKLOG_AUDIT.md` and
+  the changelog are updated.
+
 - Native module `.anh` library dependencies and transitive linking (ABI-02,
   issue #109; `src/abi/dual_abi.c`, `backend/llvm.c`, `main.c`): native
   `.anh` gains an optional deterministic `(deps (dep MODULE (contract ...)

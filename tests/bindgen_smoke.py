@@ -4,11 +4,14 @@
 Covers scalar/void/pointer/C-string/void-pointer declarations, deterministic
 sorted output, header comment/preprocessor skipping, parameter-name fallbacks,
 typedef chains, struct/union/enum declarations with computed x86-64 SysV
-layout checks, aggregate/typedef headers compiled by clang and consumed through
+layout checks, function-pointer/callback typedefs, direct callback parameters,
+callback struct fields and real C callback link/run coverage, aggregate/typedef
+headers compiled by clang and consumed through
 `ffi-check`/`ffi-run`/`ffi-emit-llvm` (dynamic and static archive links,
 interpreter/native parity), tampered `.anlbind` contract/ABI/layout/symbol/
-enum/field rejections, and explicit rejections for unsupported aggregate,
-callback, array, variadic, bitfield, global and malformed declarations."""
+enum/field/callback-signature rejections, and explicit rejections for
+unsupported aggregate, callback boundary, array, variadic, bitfield, global and
+malformed declarations."""
 import os
 import re
 import shutil
@@ -256,6 +259,72 @@ mode mode_next(mode m) {
 }
 void touch_opaque(opaque_handle *h) { (void)h; }
 int32_t opaque_is_null(const opaque_handle *h) { return h == NULL ? 1 : 0; }
+'''
+
+
+CALLBACK_HEADER = '''#include <stdint.h>
+#include <stddef.h>
+
+typedef int32_t (*int_cb_t)(int32_t);
+typedef void (*notify_cb_t)(int32_t);
+typedef const char *(*name_cb_t)(const char *);
+typedef int32_t (*pair_cb_t)(int32_t, int32_t);
+typedef enum cb_mode {
+  cb_mode_add = 0,
+  cb_mode_sub = 1,
+} cb_mode;
+typedef cb_mode (*mode_cb_t)(cb_mode);
+
+struct handler {
+  int32_t tag;
+  int32_t (*run)(int32_t);
+  int32_t count;
+};
+
+int32_t apply_cb(int32_t (*cb)(int32_t), int32_t x);
+int32_t apply_cb2(int32_t (*cb)(int32_t, int32_t), int32_t a, int32_t b);
+double apply_cb_double(double (*cb)(double), double x);
+int32_t apply_typedef(int_cb_t cb, int32_t x);
+int32_t apply_pair(pair_cb_t cb, int32_t a, int32_t b);
+int32_t apply_mode(mode_cb_t cb, int32_t code);
+void call_notify(notify_cb_t cb, int32_t x);
+void record_value(int32_t v);
+int32_t record_get(void);
+const char *transform_str(name_cb_t cb, const char *s);
+const struct handler *handler_default(void);
+int32_t handler_invoke(const struct handler *h, int32_t x);
+'''
+
+CALLBACK_LIB_C = '''#include "cbgen.h"
+#include <stddef.h>
+
+static int32_t recorded = 0;
+
+static int32_t internal_run(int32_t x) { return x * 3; }
+
+int32_t apply_cb(int32_t (*cb)(int32_t), int32_t x) { return cb(x); }
+int32_t apply_cb2(int32_t (*cb)(int32_t, int32_t), int32_t a, int32_t b) {
+  return cb(a, b);
+}
+double apply_cb_double(double (*cb)(double), double x) { return cb(x); }
+int32_t apply_typedef(int_cb_t cb, int32_t x) { return cb(x); }
+int32_t apply_pair(pair_cb_t cb, int32_t a, int32_t b) { return cb(a, b); }
+int32_t apply_mode(mode_cb_t cb, int32_t code) {
+  return (int32_t)cb((cb_mode)code);
+}
+void call_notify(notify_cb_t cb, int32_t x) {
+  if (cb) cb(x);
+}
+void record_value(int32_t v) { recorded = v; }
+int32_t record_get(void) { return recorded; }
+const char *transform_str(name_cb_t cb, const char *s) { return cb(s); }
+const struct handler *handler_default(void) {
+  static const struct handler h = { 7, internal_run, 5 };
+  return &h;
+}
+int32_t handler_invoke(const struct handler *h, int32_t x) {
+  return h ? h->tag + h->run(x) + h->count : -1;
+}
 '''
 
 
@@ -917,6 +986,273 @@ def expect_aggregate_tamper_rejections(binding, src):
                "E_FFI_ABI", "unknown FFI type name")
 
 
+def expect_callbacks():
+    global CHECK_COUNT
+    cb_header = TMP / "cbgen.h"
+    cb_header.write_text(CALLBACK_HEADER)
+    cb_src = TMP / "cbgen.c"
+    cb_src.write_text(CALLBACK_LIB_C)
+    cb_lib = TMP / "libcbgen.so"
+    cc = run([CLANG, "-shared", "-fPIC", "-std=c23", "-I", TMP, cb_src,
+              "-o", cb_lib])
+    if cc.returncode != 0:
+        fail("compile callback test C library", cc)
+    cb_obj = TMP / "cbgen.o"
+    cc_obj = run([CLANG, "-c", "-O2", "-fPIC", "-std=c23", "-I", TMP,
+                  cb_src, "-o", cb_obj])
+    if cc_obj.returncode != 0:
+        fail("compile static callback test C object", cc_obj)
+    cb_static = TMP / "libcbgen.a"
+    ar = run([AR, "rcs", cb_static, cb_obj])
+    if ar.returncode != 0:
+        fail("archive static callback test C library", ar)
+
+    binding = TMP / "cbgen.anlbind"
+    p = bindgen(cb_header, binding, link_name="cbgen",
+                runtime_name=str(cb_lib), binding_id="example.cbgen")
+    if p.returncode != 0:
+        fail("bindgen callback positive", p)
+    text = binding.read_text()
+
+    type_names = re.findall(
+        r"^    \(type (?:struct|union|enum|opaque) ([a-z0-9_]+)", text, re.M)
+    if type_names != ["cb_mode", "handler"]:
+        fail(f"unexpected callback type set/order: {type_names!r}", extra=text)
+    fn_names = re.findall(r"^    \(fn ([a-z0-9_]+)\n", text, re.M)
+    if fn_names != sorted(fn_names):
+        fail("bindgen callback function order is not sorted", extra=text)
+
+    required = [
+        "(type enum cb_mode\n"
+        "      (underlying c-int)\n"
+        "      (value cb_mode_add 0)\n"
+        "      (value cb_mode_sub 1)\n"
+        "      (layout-check (size 4) (align 4)))",
+        "(type struct handler\n"
+        "      (field tag c-int32)\n"
+        "      (field run (fnptr (params c-int32) (ret c-int32)))\n"
+        "      (field count c-int32)\n"
+        "      (layout-check (size 24) (align 8) "
+        "(offset tag 0) (offset run 8) (offset count 16)))",
+        "(params (cb (fnptr (params c-int32) (ret c-int32))) (x c-int32))",
+        "(params (cb (fnptr (params c-int32 c-int32) (ret c-int32))) "
+        "(a c-int32) (b c-int32))",
+        "(params (cb (fnptr (params c-double) (ret c-double))) (x c-double))",
+        "(params (cb (fnptr (params cb_mode) (ret cb_mode))) (code c-int32))",
+        "(params (cb (fnptr (params c-int32) (ret c-void))) (x c-int32))",
+        "(params (cb (fnptr (params (ptr-const c-char)) "
+        "(ret (ptr-const c-char)))) (s (ptr-const c-char)))",
+        "(params (h (ptr-const handler)) (x c-int32))",
+        "(ret (ptr-const handler))",
+        "(ret (ptr-const c-char))",
+    ]
+    for needle in required:
+        if needle not in text:
+            fail(f"bindgen callback output missing {needle!r}", extra=text)
+    for leaked in ("int_cb_t", "notify_cb_t", "name_cb_t", "pair_cb_t",
+                   "mode_cb_t", "cb_mode_t"):
+        if re.search(rf"(?<![A-Za-z0-9_]){re.escape(leaked)}(?![A-Za-z0-9_])",
+                     text):
+            fail(f"bindgen callback output leaks typedef name {leaked!r}",
+                 extra=text)
+
+    header_lines = CALLBACK_HEADER.splitlines()
+    first_proto = next(
+        i for i, ln in enumerate(header_lines)
+        if ln.startswith("int32_t apply_cb("))
+    proto_lines = [ln for ln in header_lines[first_proto:] if ln.strip()]
+    reordered = "\n".join(header_lines[:first_proto] +
+                          list(reversed(proto_lines))) + "\n"
+    cb_header2 = TMP / "cbgen_reordered.h"
+    cb_header2.write_text(reordered)
+    binding2 = TMP / "cbgen2.anlbind"
+    p2 = bindgen(cb_header2, binding2, link_name="cbgen",
+                 runtime_name=str(cb_lib), binding_id="example.cbgen")
+    if p2.returncode != 0:
+        fail("bindgen callback reordered header", p2)
+    if binding2.read_bytes() != binding.read_bytes():
+        fail("bindgen callback output is not deterministic under reordering",
+             extra=binding2.read_text())
+
+    # Direct declarator forms (typedef, direct parameter, direct struct field,
+    # typedef alias chain, zero-parameter forms, pointer return) all emit an
+    # inline normalized `(fnptr ...)`.
+    forms = [
+        ("typedef_only",
+         "typedef int (*cb)(int);\n"
+         "int apply(cb f, int x);\n",
+         ["(params (f (fnptr (params c-int) (ret c-int))) (x c-int))"],
+         ["cb"]),
+        ("direct_param",
+         "int apply(int (*cb)(int, double), int x);\n",
+         ["(params (cb (fnptr (params c-int c-double) (ret c-int))) "
+          "(x c-int))"],
+         []),
+        ("direct_field",
+         "struct ops {\n"
+         "  void (*cb)(int);\n"
+         "  int tag;\n"
+         "};\n"
+         "int use_ops(const struct ops *p);\n",
+         ["(field cb (fnptr (params c-int) (ret c-void)))",
+          "(layout-check (size 16) (align 8) "
+          "(offset cb 0) (offset tag 8))"],
+         []),
+        ("typedef_alias",
+         "typedef int (*cb)(int);\n"
+         "typedef cb cb_alias;\n"
+         "int apply(cb_alias f, int x);\n",
+         ["(params (f (fnptr (params c-int) (ret c-int))) (x c-int))"],
+         ["cb", "cb_alias"]),
+        ("zero_params",
+         "typedef void (*on_event_t)(void);\n"
+         "void on_event(on_event_t cb);\n"
+         "int on_empty(int (*cb)());\n",
+         ["(params (cb (fnptr (params) (ret c-void))))",
+          "(params (cb (fnptr (params) (ret c-int))))"],
+         ["on_event_t"]),
+        ("pointer_return",
+         "typedef int *(*retptr_t)(int);\n"
+         "int call_ret(retptr_t cb, int x);\n",
+         ["(params (cb (fnptr (params c-int) (ret (ptr c-int)))) "
+          "(x c-int))"],
+         ["retptr_t"]),
+    ]
+    for label, header_text, needles, leaked_names in forms:
+        path = TMP / f"cbform_{label}.h"
+        path.write_text(header_text)
+        fp = bindgen(path, None, link_name="form",
+                     runtime_name=str(cb_lib), binding_id="example.form")
+        if fp.returncode != 0:
+            fail(f"bindgen callback form {label}", fp)
+        out_text = fp.stdout.decode()
+        for needle in needles:
+            if needle not in out_text:
+                fail(f"bindgen callback form {label} missing {needle!r}",
+                     extra=out_text)
+        for leaked in leaked_names:
+            if re.search(
+                    rf"(?<![A-Za-z0-9_]){re.escape(leaked)}(?![A-Za-z0-9_])",
+                    out_text):
+                fail(f"bindgen callback form {label} leaks {leaked!r}",
+                     extra=out_text)
+        CHECK_COUNT += 1
+
+    CHECK_COUNT += 1
+    return binding, cb_lib, cb_static
+
+
+def expect_callback_consumption(binding, cb_lib, cb_static):
+    global CHECK_COUNT
+    src = TMP / "cb_app.anl"
+    src.write_text('''(anl 1 (module cbgen.app)
+  (fn cb_inc (params (a i32)) (ret i32) (effects) (export c)
+    (return (add a (const i32 1))))
+  (fn cb_add (params (a i32) (b i32)) (ret i32) (effects) (export c)
+    (return (add a b)))
+  (fn cb_scale (params (x f64)) (ret f64) (effects) (export c)
+    (return (fmul x (const f64 2.5))))
+  (fn cb_mode (params (m i32)) (ret i32) (effects) (export c)
+    (return (add m (const i32 1))))
+  (fn cb_notify (params (x i32)) (ret unit)
+    (effects io alloc abort task) (export c)
+    (unsafe (call.extern example.cbgen record_value x))
+    (return))
+  (fn main (params) (ret i32) (effects io alloc abort task)
+    (let f (unsafe (export.fnptr cb_inc)))
+    (let f2 (unsafe (export.fnptr cb_add)))
+    (let fd (unsafe (export.fnptr cb_scale)))
+    (let fm (unsafe (export.fnptr cb_mode)))
+    (let fnc (unsafe (export.fnptr cb_notify)))
+    (println (unsafe (call.extern example.cbgen apply_cb
+      f (const i32 41))))
+    (println (unsafe (call.extern example.cbgen apply_cb2
+      f2 (const i32 3) (const i32 5))))
+    (println (unsafe (call.extern example.cbgen apply_cb_double
+      fd (const f64 2.0))))
+    (println (unsafe (call.extern example.cbgen apply_typedef
+      f (const i32 9))))
+    (println (unsafe (call.extern example.cbgen apply_pair
+      f2 (const i32 10) (const i32 20))))
+    (println (unsafe (call.extern example.cbgen apply_mode
+      fm (const i32 1))))
+    (unsafe (call.extern example.cbgen call_notify
+      fnc (const i32 77)))
+    (println (unsafe (call.extern example.cbgen record_get)))
+    (let hp (unsafe (call.extern example.cbgen handler_default)))
+    (println (unsafe (call.extern example.cbgen handler_invoke
+      hp (const i32 4))))
+    (return (const i32 0))))
+''')
+    expected = b"42\n8\n5\n10\n30\n2\n77\n24\n"
+
+    chk = run([ANLANG, "ffi-check", ABI, binding, src])
+    if chk.returncode != 0 or b"ffi check ok:" not in chk.stdout:
+        fail("ffi-check generated callback binding", chk)
+    CHECK_COUNT += 1
+
+    ir = run([ANLANG, "ffi-run", ABI, binding, src])
+    if ir.returncode != 0 or ir.stderr or ir.stdout != expected + b"0\n":
+        fail("ffi-run generated callback binding mismatch", ir)
+
+    ll = TMP / "cb_app.ll"
+    em = run([ANLANG, "ffi-emit-llvm", ABI, binding, src, ll])
+    if em.returncode != 0 or em.stderr or not ll.exists():
+        fail("ffi-emit-llvm generated callback binding", em)
+    exe = TMP / "cb_app.bin"
+    cc = run([CLANG, "-O2", ll, "-o", exe, f"-L{TMP}", "-lcbgen",
+              f"-Wl,-rpath,{TMP}", "-lm", "-ldl"])
+    if cc.returncode != 0 or cc.stderr:
+        fail("clang link generated callback binding IR", cc)
+    rn = subprocess.run([str(exe)], cwd=str(ROOT), env=clean_env(),
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        timeout=60)
+    if rn.returncode != 0 or rn.stderr or rn.stdout != expected:
+        fail("native generated callback binding mismatch",
+             extra=f"stdout={rn.stdout!r} expected={expected!r}")
+
+    static_exe = TMP / "cb_app_static.bin"
+    cc_s = run([CLANG, "-O2", ll, cb_static, "-o", static_exe,
+                "-lm", "-ldl"])
+    if cc_s.returncode != 0 or cc_s.stderr:
+        fail("clang static link generated callback binding IR", cc_s)
+    rns = subprocess.run([str(static_exe)], cwd=str(ROOT), env=clean_env(),
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         timeout=60)
+    if rns.returncode != 0 or rns.stderr or rns.stdout != expected:
+        fail("native static generated callback binding mismatch",
+             extra=f"stdout={rns.stdout!r} expected={expected!r}")
+    readelf = shutil.which("readelf")
+    if readelf is not None:
+        de = run([readelf, "-d", static_exe])
+        if de.returncode != 0 or b"libcbgen" in de.stdout:
+            fail("static callback binary has dynamic libcbgen dependency",
+                 de, extra=de.stdout.decode("utf-8", "replace"))
+
+    original = binding.read_text()
+
+    def tamper(name, text):
+        if text == original:
+            fail(f"callback tamper {name}: substitution did not change binding")
+        path = TMP / f"tamper_cb_{name}.anlbind"
+        path.write_text(text)
+        return path
+
+    sig = tamper("signature", original.replace(
+        "(params (cb (fnptr (params c-int32) (ret c-int32))) (x c-int32))",
+        "(params (cb (fnptr (params c-int32 c-int32) (ret c-int32))) "
+        "(x c-int32))", 1))
+    ffi_reject("callback binding signature tamper",
+               [ANLANG, "ffi-check", ABI, sig, src],
+               "E_TYPE_MISMATCH", "callback signature does not match binding")
+
+    offset = tamper("layout_offset", original.replace(
+        "(offset run 8)", "(offset run 4)", 1))
+    ffi_reject("callback binding field offset tamper",
+               [ANLANG, "ffi-check", ABI, offset, src],
+               "E_FFI_ABI", "layout-check field offset mismatch")
+
+
 def expect_rejections():
     global NEG_COUNT
     cases = [
@@ -974,9 +1310,6 @@ def expect_rejections():
         ("typedef_array",
          "typedef int arr4[4];",
          "E_UNSUPPORTED", "array types"),
-        ("typedef_callback",
-         "typedef int (*cb)(int);",
-         "E_UNSUPPORTED", "callback"),
         ("typedef_pointer_to_pointer",
          "typedef int **pp;",
          "E_UNSUPPORTED", "pointer-to-pointer"),
@@ -1031,14 +1364,73 @@ def expect_rejections():
         ("enum_unterminated",
          "enum e { a,",
          "FORMAT", "unterminated enum definition"),
-        ("callback_param", "int apply(int (*cb)(int), int x);",
-         "E_UNSUPPORTED", "callback"),
-        ("callback_void", "int apply(void (*cb)(int), int x);",
-         "E_UNSUPPORTED", "callback"),
         ("callback_plain", "int apply(int cb(int), int x);",
          "E_UNSUPPORTED", "callback"),
+        ("callback_variadic_typedef",
+         "typedef int (*cb)(int, ...);",
+         "E_UNSUPPORTED", "variadic callbacks"),
+        ("callback_variadic_param",
+         "int apply(int (*cb)(int, ...), int x);",
+         "E_UNSUPPORTED", "variadic callbacks"),
+        ("callback_nested_param",
+         "int apply(int (*cb)(int (*inner)(int)), int x);",
+         "E_UNSUPPORTED", "nested function pointer"),
+        ("callback_nested_return",
+         "typedef int (*inner)(int);\ntypedef inner (*outer)(int);\n"
+         "int apply(outer cb);",
+         "E_UNSUPPORTED", "nested function pointer"),
+        ("callback_pointer_to_function_pointer",
+         "typedef int (**cb)(int);",
+         "E_UNSUPPORTED", "pointer-to-pointer function pointer"),
+        ("callback_typedef_pointer",
+         "typedef int (*cb)(int);\nint apply(cb *p, int x);",
+         "E_UNSUPPORTED", "pointer-to-pointer function pointer"),
+        ("callback_aggregate_param",
+         "struct point { int x; };\ntypedef int (*cb)(struct point);\n"
+         "int apply(cb c);",
+         "E_UNSUPPORTED", "aggregate parameters"),
+        ("callback_aggregate_return",
+         "struct point { int x; };\n"
+         "typedef struct point (*cb)(int);\nint apply(cb c);",
+         "E_UNSUPPORTED", "aggregate return"),
+        ("callback_bitfield_struct",
+         "struct bits { unsigned a : 3; };\n"
+         "int apply(int (*cb)(struct bits), int x);",
+         "E_UNSUPPORTED", "bit-fields"),
+        ("callback_array_param",
+         "int apply(int (*cb)(int[4]), int x);",
+         "E_UNSUPPORTED", "array types"),
+        ("callback_too_many_params",
+         "int apply(int (*cb)(int, int, int, int, int, int, int), int x);",
+         "E_UNSUPPORTED", "more than 6 parameters"),
+        ("callback_float_too_many",
+         "double apply(double (*cb)(double, double, double, double), "
+         "double x);",
+         "E_UNSUPPORTED", "more than 3 parameters"),
+        ("callback_long_double",
+         "int apply(int (*cb)(long double), int x);",
+         "E_UNSUPPORTED", "long double"),
+        ("callback_void_param",
+         "int apply(int (*cb)(void x), int x);",
+         "E_TYPE_INVALID", "void is only allowed"),
+        ("callback_duplicate_typedef",
+         "typedef int (*cb)(int); typedef double (*cb)(double);\n"
+         "int apply(cb c);",
+         "E_FFI_ABI", "duplicate typedef"),
+        ("callback_uppercase_name",
+         "typedef int (*CB)(int); int apply(CB c);",
+         "E_FFI_ABI", "lowercase identifier"),
+        ("callback_typedef_return",
+         "typedef int (*cb)(int); cb get_cb(void);",
+         "E_UNSUPPORTED", "function pointer"),
         ("fnptr_return", "int (*get_cb(void))(int);",
          "E_UNSUPPORTED", "function pointer"),
+        ("callback_syntax_missing_params",
+         "typedef int (*cb);",
+         "FORMAT", "expected '(' after function pointer declarator"),
+        ("callback_syntax_missing_close",
+         "typedef int (*cb)(int, int x;",
+         "FORMAT", "expected ',' or ')' in callback parameter list"),
         ("variadic_fn", "int logf(const char *fmt, ...);",
          "E_UNSUPPORTED", "variadic"),
         ("variadic_only", "int f(...);",
@@ -1127,6 +1519,8 @@ try:
     expect_consumption(binding, lib)
     agg_binding, agg_lib, agg_static = expect_aggregates()
     expect_aggregate_consumption(agg_binding, agg_lib, agg_static)
+    cb_binding, cb_lib, cb_static = expect_callbacks()
+    expect_callback_consumption(cb_binding, cb_lib, cb_static)
     expect_rejections()
 finally:
     shutil.rmtree(TMP, ignore_errors=True)

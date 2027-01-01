@@ -1,6 +1,6 @@
 # C 互操作与动态库
 
-- 状态：工作草案 0.2（C-1 链接/运行时调用、C-2 运行时加载与回调、C-3 聚合/浮点调用边界、C-4 单次调用多回调、C-5 联合体/嵌套聚合/变参调用边界、C-6 变参回调实参已实现；离线头文件转 `.anlbind` 标量与聚合/typedef 切片 `anlangc bindgen` 已实现；剩余边界见 §3 与 §9）
+- 状态：工作草案 0.2（C-1 链接/运行时调用、C-2 运行时加载与回调、C-3 聚合/浮点调用边界、C-4 单次调用多回调、C-5 联合体/嵌套聚合/变参调用边界、C-6 变参回调实参已实现；离线头文件转 `.anlbind` 标量、聚合/typedef 与回调切片 `anlangc bindgen` 已实现；剩余边界见 §3 与 §9）
 - 日期：2026-12-31
 - 依赖：[编译器设计](COMPILER.md)、[Core IR 与验证规则](CORE_IR.md)、[原始指针与原始内存](RAW_MEMORY.md)
 - 格式规范：[`.anlbind` 绑定文件格式](ANLBIND_FORMAT.md)、[目标 ABI 描述格式](TARGET_ABI.md)
@@ -60,7 +60,7 @@ C 接口不写在普通 `.anl` 源码里，而写在 `.anlbind` 绑定文件中�
 
 `effects pure` 在这里是绑定作者的断言。默认情况下，未声明效果的 C 函数按可能具有 `io`、`alloc`、`abort` 和 `task` 效果处理，不能当作纯函数。编译器强制调用者尊重声明效果，并把每个断言纳入审计输出；它不验证 C 库内部是否真的满足断言。
 
-### 2.1 离线头文件转 `.anlbind`（标量与聚合/typedef 切片）
+### 2.1 离线头文件转 `.anlbind`（标量、聚合/typedef 与回调切片）
 
 `anlangc bindgen` 是只覆盖受限 C 头文件子集的离线绑定生成器，不调用 C 预处理器或 C 编译器：
 
@@ -82,7 +82,8 @@ anlangc bindgen header.h --id example.z \
 | `typedef struct { ... } name;` / `typedef union { ... } name;` / `typedef enum { ... } name;` | 接受 | 匿名聚合/枚举以 typedef 名作为 `.anlbind` 类型名（须小写且不与既有类型名冲突）；`typedef struct { ... } *ptr;` 等未直接命名类型的匿名 typedef 被拒绝 |
 | 非基线目标/ABI 出现 `struct`/`union`/`enum` | 拒绝 | `E_UNSUPPORTED`：聚合/枚举支持固定为 `--target x86_64-unknown-linux-gnu --c-abi sysv-amd64-v1`；仅标量/指针/标量 typedef 的头文件仍可用于其他目标字符串（不生成布局校验） |
 | 位域、匿名嵌套聚合、空结构体/联合体/枚举、定长/柔性数组成员、零长数组、重复字段/枚举成员/typedef/标签、大写 `struct`/`union`/`enum` 标签、字段名、枚举成员名、非法底层/越界枚举值 | 拒绝 | `E_UNSUPPORTED`/`E_FFI_ABI`/`E_TYPE_INVALID`/`FORMAT`，对应位域/匿名聚合/数组/空类型/重复/小写标识符/整数标量/越界等稳定消息 |
-| 函数指针/回调（参数、返回值或普通 `cb(int)` 形式） | 拒绝 | `E_UNSUPPORTED`，`function pointer and callback types ...` |
+| 函数指针/回调 typedef（`typedef R (*cb)(P...);`，可链式别名）、直接回调参数（`int f(int (*cb)(int), ...)`）与结构体回调字段（`void (*cb)(int);`） | 接受并内联为 `(fnptr (params ...) (ret ...))` | 支持 `void`/标量/枚举（按底层整数标量）/`const` 与非 `const` 单层指针参数，以及 `void`/标量/指针返回；回调签名与参考解释器 trampoline 支持边界一致：最多 6 个参数，含浮点参数时最多 3 个参数；typedef 别名不写入产物；回调指针字段按目标指针大小/对齐（基线 8/8）参与 `layout-check` 偏移与总大小计算 |
+| 回调签名超限/不支持形式：变参回调 `...`、嵌套函数指针（回调参数/返回为函数指针、指向函数指针的指针）、按值聚合参数或返回、数组/位域等字段、普通函数类型参数 `cb(int)` 或函数返回函数指针（含 `typedef` 回调返回）、超过 6 参数或含浮点的超过 3 参数 | 拒绝 | `E_UNSUPPORTED`/`E_TYPE_INVALID`/`FORMAT` 稳定消息（`variadic callbacks ...`、`nested function pointer ...`、`callbacks with aggregate ...`、`more than 6 parameters`、`more than 3 parameters`、`plain function-typed parameters ...`、`function returning a function pointer ...`） |
 | 定长、空或 `static` 数组参数 | 拒绝 | `E_UNSUPPORTED`，`array types are not supported by bindgen` |
 | 变参 `...`（固定参数后或仅变参） | 拒绝 | `E_UNSUPPORTED`，`variadic C functions are not supported by bindgen` |
 | `_Atomic`/`volatile`/`restrict`/`long double`、指针到指针、全局变量、函数定义、`static`/`inline` | 拒绝 | `E_UNSUPPORTED`（对应限定符/构造消息） |
@@ -90,7 +91,7 @@ anlangc bindgen header.h --id example.z \
 | CLI 缺参数或未知选项 | 拒绝 | 用法错误退出码 2；绑定拒绝退出码 1，且不写输出文件 |
 
 - 生成的绑定函数按绑定 ID 确定性排序，`(types ...)` 按类型名确定性排序；对象 `(effects unknown)` 保守映射为 `io | alloc | abort | task`，由绑定审查者按库契约收紧；`link-name` 可选，未提供时省略。
-- 布局校验值由 bindgen 按 [目标 ABI 描述格式](TARGET_ABI.md) 的 `layout-version 1` 算法和内置 LP64 x86-64 System V 标量/指针对齐表（`c-long` 8、指针 8、`c-char` 有符号等）自行计算，不调用 C 编译器；只对基线 `x86_64-unknown-linux-gnu`/`sysv-amd64-v1` 的命名聚合/枚举生成。非基线目标不接受聚合/枚举，因此不会伪造跨目标偏移。
+- 布局校验值由 bindgen 按 [目标 ABI 描述格式](TARGET_ABI.md) 的 `layout-version 1` 算法和内置 LP64 x86-64 System V 标量/指针对齐表（`c-long` 8、指针与函数指针 8、`c-char` 有符号等）自行计算，不调用 C 编译器；只对基线 `x86_64-unknown-linux-gnu`/`sysv-amd64-v1` 的命名聚合/枚举生成。非基线目标不接受聚合/枚举，因此不会伪造跨目标偏移。
 - 产物直接进入现有 `.anlbind` 解析与消费路径（`ffi-check`/`ffi-run`/`ffi-emit-llvm`），不新增 ABI；`ffi-check` 另外校验枚举底层整数类型、成员值范围与重复成员、结构体/联合体重复字段，并允许指针指向自引用/不完整命名类型。端到端静态链接用法：
 
 ```sh
@@ -103,8 +104,8 @@ anlangc ffi-emit-llvm tests/ffi/x86_64-linux.anlabi gen.anlbind app.anl app.ll
 clang -O2 app.ll libgen.a -o app -lm -ldl   # 静态归档；动态链接用 -L. -lgen -Wl,-rpath,.
 ```
 
-- 验收门禁 `make bindgen-test`（`tests/bindgen_smoke.py`，输出 `BINDGEN_OK`）覆盖：同一真实头由 clang 编译 C 库并由 bindgen 解析（标量、`void`、单层指针、`void *`、C 字符串、typedef 链/const 传播/指针 typedef、匿名与命名 struct/union、嵌套/自引用指针/前向 opaque 类型、enum 显式底层/负值/尾逗号、聚合/枚举按值与指针参数和返回）、`ffi-check`/`ffi-run`/`ffi-emit-llvm` 解释器与原生逐行对拍、同一份 IR 分别链接动态 `.so` 与静态 `.a` 且结果一致（静态可执行文件不依赖动态库）、生成的 `layout-check` 尺寸/对齐/偏移/枚举底层/枚举范围/重复字段/缺失命名类型/重复枚举名篡改负例、签名/参数个数/缺失函数/缺失运行时库/缺失符号/效果契约负例、非基线目标聚合拒绝与标量目标兼容，以及上述 C 构造拒绝矩阵。`.anh`/`.anlo`/`.anla` 的契约、ABI/布局版本、校验和与二进制篡改负例分别由 `make dual-abi-test`、`make dual-abi-dynamic-test`、`make anla-cli-test` 固定；`bindgen` 不改变这些原生 ABI 语义，也不开放闭包、动态 ABI 或新运行期能力。
-- 仍不接受的头文件构造包括：C 宏/条件编译展开、`#include` 递归、`enum` 成员常量表达式（仅整数字面量）、位域、柔性/定长数组字段、匿名嵌套聚合、函数指针/回调、变参函数、全局变量、`static`/`inline` 函数、跨目标聚合布局（需按目标 ABI 另行扩展）、C 中间层生成。这些情况由 C 中间层或后续切片处理。
+- 验收门禁 `make bindgen-test`（`tests/bindgen_smoke.py`，输出 `BINDGEN_OK`）覆盖：同一真实头由 clang 编译 C 库并由 bindgen 解析（标量、`void`、单层指针、`void *`、C 字符串、typedef 链/const 传播/指针 typedef、匿名与命名 struct/union、嵌套/自引用指针/前向 opaque 类型、enum 显式底层/负值/尾逗号、聚合/枚举按值与指针参数和返回、函数指针 typedef/别名链、直接回调参数与结构体回调字段）、真实 C 回调库的 `ffi-check`/`ffi-run`/`ffi-emit-llvm` 解释器与原生逐行对拍（标量/浮点/枚举/`void` 回调与上下文标量、结构体回调字段布局及 C 侧调用）、同一份 IR 分别链接动态 `.so` 与静态 `.a` 且结果一致（静态可执行文件不依赖动态库）、生成的 `layout-check` 尺寸/对齐/偏移/枚举底层/枚举范围/重复字段/缺失命名类型/重复枚举名/回调签名字段偏移篡改负例、签名/参数个数/缺失函数/缺失运行时库/缺失符号/效果契约负例、非基线目标聚合拒绝与标量目标兼容，以及上述 C 构造拒绝矩阵（含变参/嵌套/聚合/数组/位域/超限回调与语法负例）。`.anh`/`.anlo`/`.anla` 的契约、ABI/布局版本、校验和与二进制篡改负例分别由 `make dual-abi-test`、`make dual-abi-dynamic-test`、`make anla-cli-test` 固定；`bindgen` 不改变这些原生 ABI 语义，也不开放闭包、动态 ABI 或新运行期能力。
+- 仍不接受的头文件构造包括：C 宏/条件编译展开、`#include` 递归、`enum` 成员常量表达式（仅整数字面量）、位域、柔性/定长数组字段、匿名嵌套聚合、变参函数、回调变参/嵌套函数指针/按值聚合回调/超限回调签名、全局变量、`static`/`inline` 函数、跨目标聚合布局（需按目标 ABI 另行扩展）、C 中间层生成。这些情况由 C 中间层或后续切片处理。
 
 ## 3. C ABI 类型映射
 
@@ -291,7 +292,7 @@ cc app.c libfoo.anla -lz -ldl -lm -lpthread -o app
 
 **C-2：运行时加载和双向调用（核心已实现，跨平台待补）。** 已加入 `lib.open`、`lib.symbol`、`lib.close` 及库区域生命周期，支持 `export "c"`、`export.fnptr` 回调 thunk、`.anldep` 运行时库白名单与常用回调签名；`make ffi-test`、`make ffi-multi-callback-test`、`make c-abi-test` 覆盖符号调用、布局、多回调、全局和错误路径。macOS/Windows 目标 ABI 描述与动态加载器尚未接入本门禁。
 
-**C-3：复杂 ABI 和工具（核心已实现，工具链待补）。** 参考解释器与原生后端已支持浮点参数/返回、按值聚合参数（`<= 16` 字节八字节 coercion 与 `> 16` 字节栈按值传递）、小型聚合寄存器返回与 `> 16` 字节/数组成员聚合 sret 返回、整数/浮点混合调用、超过 6 个参数及超过 3 个浮点参数、按值联合体（全浮点 SSE、类别合并 INTEGER、大联合体 sret/byval）、嵌套聚合参数/返回、变参 C 调用（默认实参提升、聚合 varargs、变参回调实参、`%al` SSE 计数），以及常用标量/浮点/指针回调与单次调用最多 16 个回调参数（同/混签名、栈传递、嵌套重入、动态 `lib.symbol`）；`make ffi-union-varargs-test` 覆盖联合体/嵌套聚合/变参的 ABI 分类、负例和双后端对拍，`make variadic-callbacks-test`（`tests/variadic_callbacks_smoke.py`，输出 `VARIADIC_CALLBACKS_OK`）覆盖变参回调实参的默认提升、两个/混合回调、SSE 计数边界、`call.fnptr`、负例和双后端对拍。离线头文件转 `.anlbind` 的标量与聚合/typedef 切片已落地（`anlangc bindgen` 与 `make bindgen-test`，覆盖标量/`void`/单层指针/C 字符串、typedef 链、struct/union/enum 声明与自计算 x86-64 SysV 布局校验、按值/指针聚合参数与返回及 `ffi-check`/`ffi-run`/`ffi-emit-llvm` 消费；位域/匿名嵌套聚合/数组字段/回调/变参等明确拒绝，非基线目标不接受聚合）；复杂头文件（含回调、宏/include 展开、enum 常量表达式、跨目标聚合布局）的转换和 C 中间层生成仍待完成。位域、语言扩展布局和 C++ ABI 始终通过 C 中间层处理。
+**C-3：复杂 ABI 和工具（核心已实现，工具链待补）。** 参考解释器与原生后端已支持浮点参数/返回、按值聚合参数（`<= 16` 字节八字节 coercion 与 `> 16` 字节栈按值传递）、小型聚合寄存器返回与 `> 16` 字节/数组成员聚合 sret 返回、整数/浮点混合调用、超过 6 个参数及超过 3 个浮点参数、按值联合体（全浮点 SSE、类别合并 INTEGER、大联合体 sret/byval）、嵌套聚合参数/返回、变参 C 调用（默认实参提升、聚合 varargs、变参回调实参、`%al` SSE 计数），以及常用标量/浮点/指针回调与单次调用最多 16 个回调参数（同/混签名、栈传递、嵌套重入、动态 `lib.symbol`）；`make ffi-union-varargs-test` 覆盖联合体/嵌套聚合/变参的 ABI 分类、负例和双后端对拍，`make variadic-callbacks-test`（`tests/variadic_callbacks_smoke.py`，输出 `VARIADIC_CALLBACKS_OK`）覆盖变参回调实参的默认提升、两个/混合回调、SSE 计数边界、`call.fnptr`、负例和双后端对拍。离线头文件转 `.anlbind` 的标量、聚合/typedef 与回调切片已落地（`anlangc bindgen` 与 `make bindgen-test`，覆盖标量/`void`/单层指针/C 字符串、typedef 链、struct/union/enum 声明与自计算 x86-64 SysV 布局校验、按值/指针聚合参数与返回、函数指针 typedef/直接回调参数/结构体回调字段内联 `(fnptr ...)` 及真实 C 回调库的 `ffi-check`/`ffi-run`/`ffi-emit-llvm` 消费；位域/匿名嵌套聚合/数组字段/变参函数/变参或嵌套或聚合或超限回调等明确拒绝，非基线目标不接受聚合）；复杂头文件（宏/include 展开、enum 常量表达式、跨目标聚合布局、回调返回函数指针或按值回调聚合等）的转换和 C 中间层生成仍待完成。位域、语言扩展布局和 C++ ABI 始终通过 C 中间层处理。
 
 ## 9. 已定格式与仍待决定的事项
 
@@ -300,7 +301,7 @@ cc app.c libfoo.anla -lz -ldl -lm -lpthread -o app
 已确定的实现决策（2026-12-22）：
 
 - **效果声明信任等级**：绑定必须显式声明 `(effects ...)`；`pure` 表示调用者不需要任何效果位，`unknown` 保守映射为 `io | alloc | abort | task`，其它组合按字面效果检查。`pure` 等声明是绑定作者的受审查断言，编译器只检查调用者声明覆盖绑定效果并在诊断中记录，不验证 C 库内部行为。
-- **离线 bindgen 标量与聚合/typedef 切片**：`anlangc bindgen` 接受标量/`void`/单层指针与 C 字符串原型、typedef 链（解析为规范标量/指针/命名类型）、命名及 typedef 匿名 struct/union/enum（含显式 C23 enum 底层、负值/尾逗号、不完整标签按指针生成 opaque），跳过注释和预处理指令，不进行宏展开；生成 `(effects unknown)`、按绑定 ID 排序函数声明、按类型名排序 `(types ...)`；仅对基线 `x86_64-unknown-linux-gnu`/`sysv-amd64-v1` 自行计算并输出 `layout-check`（不调用 C 编译器），非基线目标的聚合/枚举以 `E_UNSUPPORTED` 拒绝，避免伪造布局。产物复用现有 `.anlbind` 解析与消费路径，不定义新 ABI；array/bitfield/匿名嵌套聚合/回调/变参/全局变量/函数定义等以 `E_UNSUPPORTED` 拒绝。
+- **离线 bindgen 标量、聚合/typedef 与回调切片**：`anlangc bindgen` 接受标量/`void`/单层指针与 C 字符串原型、typedef 链（解析为规范标量/指针/命名类型）、命名及 typedef 匿名 struct/union/enum（含显式 C23 enum 底层、负值/尾逗号、不完整标签按指针生成 opaque）、函数指针 typedef/别名链、直接回调参数与结构体回调字段（解析并内联为 `(fnptr (params ...) (ret ...))`，参数/返回限制为与参考解释器 trampoline 一致的标量/枚举/指针/`void` 签名且最多 6 参数、含浮点最多 3 参数），跳过注释和预处理指令，不进行宏展开；生成 `(effects unknown)`、按绑定 ID 排序函数声明、按类型名排序 `(types ...)`；仅对基线 `x86_64-unknown-linux-gnu`/`sysv-amd64-v1` 自行计算并输出 `layout-check`（不调用 C 编译器，函数指针字段按指针 8 字节大小/对齐参与偏移与聚合大小），非基线目标的聚合/枚举以 `E_UNSUPPORTED` 拒绝，避免伪造布局。产物复用现有 `.anlbind` 解析与消费路径，不定义新 ABI；array/bitfield/匿名嵌套聚合/普通函数类型参数/回调变参/嵌套函数指针/指向函数指针的指针/按值聚合回调/超限回调/函数返回函数指针/变参函数/全局变量/函数定义等以 `E_UNSUPPORTED`/`E_TYPE_INVALID`/`FORMAT` 拒绝。
 - **参考解释器与原生 ABI 支持边界**：浮点与整型/指针混合参数/返回、按值聚合参数（`<= 16` 字节八字节 coercion、`> 16` 字节栈传递）、小型聚合寄存器返回、`> 16` 字节与数组成员聚合 sret 返回、按值联合体与嵌套聚合（联合体成员在偏移 0 合并八字节类别，嵌套字段按偏移递归合并；全浮点联合体走 SSE，`double`+整数联合体合并为 INTEGER，大联合体/嵌套聚合走 sret/byval）、变参 FFI 调用（固定参数后接受提升后的标量/指针/聚合实参及导出 C 回调函数指针并设置 `%al` SSE 计数）、超过 6 个参数/3 个浮点参数和常用回调签名已实现（支持矩阵见第 3 节）。超过 16 个回调参数（含变参回调）以及聚合/嵌套函数指针回调仍由参考解释器在调用前显式拒绝并报 `E_UNSUPPORTED`（消息以 `reference interpreter ...` 开头）；变参回调实参在检查期接受并由解释器按回调签名验证，文档与诊断保持一致。原生后端对小型聚合使用同样的 x86-64 System V 八字节 coercion，联合体内部使用与最大对齐匹配的整数数组类型，数组成员/嵌套聚合/联合体按同一分类处理，大聚合返回使用 sret、按值大聚合使用 byval，变参调用使用显式 `...` 函数类型和默认提升，变参导出 C 回调实参以 `ptr` 函数指针实参传入。
 - **回调线程与生命周期**：v1 回调只在 C 调用期间同步有效；C 保存回调时由包装层负责注册/注销和把注册生命周期绑定到包装对象。参考解释器与原生后端均允许 C 在同一次调用中多次回调，参考解释器为每个回调参数维护独立的 16 槽 trampoline 表并在嵌套调用时保存/恢复槽绑定，超过 16 个回调参数在调用前显式拒绝；回调并发进入时的应用状态同步仍由包装层负责。
 - **动态库加载策略**：`.anldep` 的 `ffi` 段按库名字节精确匹配并限制 `lib.open`；没有 `ffi` 段时不启用白名单。`lib.open` 与绑定 `runtime-name` 的字符串直接交给系统动态加载器（Linux `dlopen`），绑定解析要求非空且长度受限；工具链不自动搜索、下载或打包第三方库，构建时确定的绝对路径/受信任目录策略由项目部署和包装层保证。
@@ -309,7 +310,7 @@ cc app.c libfoo.anla -lz -ldl -lm -lpthread -o app
 仍待实现或决定：
 
 - 受限变参（如 `format` 属性/原型约束）以及非 x86-64 System V 目标的聚合/变参 ABI 验证；当前联合体/嵌套聚合/变参分类与 `%al` 约定仅按 x86-64 System V 验证，超过 16 个回调参数的解释器槽位上限和聚合/嵌套函数指针回调仍为显式 `E_UNSUPPORTED` 边界。
-- 完整 C 头文件转 `.anlbind`（回调函数指针、数组字段、enum 常量表达式、宏/`#include` 预处理、非基线/跨平台聚合布局与 C 中间层生成）仍待实现；当前 bindgen 覆盖受限标量/指针/typedef/struct/union/enum 子集，聚合布局校验仅支持 x86-64 System V 基线。
+- 完整 C 头文件转 `.anlbind`（变参/嵌套/按值聚合/超限回调签名、回调类型别名保留为命名声明、数组字段、enum 常量表达式、宏/`#include` 预处理、非基线/跨平台聚合布局与 C 中间层生成）仍待实现；当前 bindgen 覆盖受限标量/指针/typedef/struct/union/enum 与标量/枚举/指针/`void` 回调子集，聚合布局校验仅支持 x86-64 System V 基线。
 - 回调上下文所有权和注销保证的接口表达（如注册表/句柄化回调）以及跨线程回调重入的运行时支持。
 - macOS/Windows 的 FFI 目标 ABI 描述、动态加载器与 Windows x64 聚合 ABI 差异验证。
 - 动态库搜索路径配置、加载哈希/路径记录到 `.anlr` 的可复现策略。

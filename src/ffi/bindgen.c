@@ -30,10 +30,12 @@ typedef enum bg_type_kind {
   BG_TYPE_VOID,
   BG_TYPE_NAMED,
   BG_TYPE_PTR,
-  BG_TYPE_PTR_CONST
+  BG_TYPE_PTR_CONST,
+  BG_TYPE_FNPTR
 } bg_type_kind;
 
 typedef struct bg_named bg_named;
+typedef struct bg_cb_sig bg_cb_sig;
 
 typedef struct bg_type {
   bg_type_kind kind;
@@ -43,7 +45,20 @@ typedef struct bg_type {
   bg_type_kind inner_kind;
   const char *inner_name;
   bg_named *inner_named;
+  bg_cb_sig *sig;
 } bg_type;
+
+struct bg_cb_sig {
+  bg_type *params;
+  size_t param_count;
+  bg_type ret;
+};
+
+typedef struct bg_declarator_result {
+  bg_type type;
+  bg_token name;
+  bool has_name;
+} bg_declarator_result;
 
 typedef enum bg_named_kind {
   BG_NAMED_STRUCT = 0,
@@ -1131,16 +1146,345 @@ static bool bg_parse_enum_underlying(bg_parser *p, bg_type *underlying,
   return bg_validate_enum_underlying(p, underlying, *start, *end);
 }
 
+static bool bg_build_ptr_type(bg_parser *p, bg_type base, size_t stars,
+                              size_t start, size_t end, bg_type *out) {
+  if (stars > 1u) {
+    return bg_fail(p, start, end, ANL_DIAG_UNSUPPORTED,
+                   "pointer-to-pointer types are not supported by bindgen");
+  }
+  if (stars == 1u) {
+    if (base.kind == BG_TYPE_PTR || base.kind == BG_TYPE_PTR_CONST) {
+      return bg_fail(p, start, end, ANL_DIAG_UNSUPPORTED,
+                     "pointer-to-pointer types are not supported by bindgen");
+    }
+    if (base.kind == BG_TYPE_FNPTR) {
+      return bg_fail(
+          p, start, end, ANL_DIAG_UNSUPPORTED,
+          "pointer-to-pointer function pointer types are not supported by "
+          "bindgen");
+    }
+    bg_type ptr;
+    memset(&ptr, 0, sizeof ptr);
+    ptr.kind = base.is_const ? BG_TYPE_PTR_CONST : BG_TYPE_PTR;
+    ptr.inner_kind = base.kind;
+    ptr.inner_name = base.name;
+    ptr.inner_named = base.named;
+    *out = ptr;
+    return true;
+  }
+  *out = base;
+  return true;
+}
+
+static bool bg_parse_star_prefix(bg_parser *p, size_t *count, size_t *start,
+                                 size_t *end) {
+  *count = 0u;
+  *start = p->tok.start;
+  *end = p->tok.end;
+  while (bg_is_punct(&p->tok, '*')) {
+    if (*count == 0u) {
+      *start = p->tok.start;
+    }
+    *end = p->tok.end;
+    *count += 1u;
+    bg_advance(p);
+    for (;;) {
+      if (bg_tok_is(&p->tok, "const")) {
+        bg_advance(p);
+        continue;
+      }
+      if (bg_tok_is(&p->tok, "restrict") ||
+          bg_tok_is(&p->tok, "volatile")) {
+        return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
+                       "pointer qualifier '%.*s' is not supported by bindgen",
+                       (int)p->tok.len, p->tok.text);
+      }
+      break;
+    }
+  }
+  return true;
+}
+
+static bool bg_push_type(bg_parser *p, bg_type **items, size_t *count,
+                         size_t *cap, bg_type value) {
+  if (*count == *cap) {
+    const size_t new_cap = *cap == 0u ? 4u : *cap * 2u;
+    bg_type *grown = (bg_type *)bg_alloc(p, new_cap, sizeof(bg_type));
+    if (grown == NULL) {
+      return false;
+    }
+    if (*count > 0u) {
+      memcpy(grown, *items, *count * sizeof(bg_type));
+    }
+    *items = grown;
+    *cap = new_cap;
+  }
+  (*items)[*count] = value;
+  *count += 1u;
+  return true;
+}
+
+static bool bg_validate_callback_sig(bg_parser *p, const bg_cb_sig *sig,
+                                     size_t start, size_t end) {
+  if (sig->param_count > 6u) {
+    return bg_fail(p, start, end, ANL_DIAG_UNSUPPORTED,
+                   "callbacks with more than 6 parameters are not supported "
+                   "by bindgen");
+  }
+  bool any_float = false;
+  for (size_t i = 0; i < sig->param_count; ++i) {
+    const bg_type *type = &sig->params[i];
+    if (type->kind == BG_TYPE_VOID) {
+      return bg_fail(
+          p, start, end, ANL_DIAG_TYPE_INVALID,
+          "void is only allowed as a function return type or pointer target");
+    }
+    if (type->kind == BG_TYPE_FNPTR) {
+      return bg_fail(p, start, end, ANL_DIAG_UNSUPPORTED,
+                     "nested function pointer types in callbacks are not "
+                     "supported by bindgen");
+    }
+    if (type->kind == BG_TYPE_NAMED) {
+      if (type->named != NULL &&
+          type->named->kind == BG_NAMED_ENUM &&
+          type->named->state == BG_NAMED_COMPLETE) {
+        continue;
+      }
+      return bg_fail(p, start, end, ANL_DIAG_UNSUPPORTED,
+                     "callbacks with aggregate parameters by value are not "
+                     "supported by bindgen");
+    }
+    if (type->kind == BG_TYPE_PTR || type->kind == BG_TYPE_PTR_CONST) {
+      if (type->inner_kind == BG_TYPE_FNPTR) {
+        return bg_fail(p, start, end, ANL_DIAG_UNSUPPORTED,
+                       "nested function pointer types in callbacks are not "
+                       "supported by bindgen");
+      }
+      continue;
+    }
+    if (type->kind == BG_TYPE_SCALAR) {
+      if (type->name != NULL &&
+          (strcmp(type->name, "c-float") == 0 ||
+           strcmp(type->name, "c-double") == 0)) {
+        any_float = true;
+      }
+      continue;
+    }
+    return bg_fail(p, start, end, ANL_DIAG_UNSUPPORTED,
+                   "unsupported callback parameter type in bindgen");
+  }
+  if (any_float && sig->param_count > 3u) {
+    return bg_fail(p, start, end, ANL_DIAG_UNSUPPORTED,
+                   "callbacks with floating-point parameters and more than 3 "
+                   "parameters are not supported by bindgen");
+  }
+  switch (sig->ret.kind) {
+    case BG_TYPE_VOID:
+    case BG_TYPE_SCALAR:
+      return true;
+    case BG_TYPE_PTR:
+    case BG_TYPE_PTR_CONST:
+      if (sig->ret.inner_kind == BG_TYPE_FNPTR) {
+        return bg_fail(p, start, end, ANL_DIAG_UNSUPPORTED,
+                       "nested function pointer types in callbacks are not "
+                       "supported by bindgen");
+      }
+      return true;
+    case BG_TYPE_NAMED:
+      if (sig->ret.named != NULL &&
+          sig->ret.named->kind == BG_NAMED_ENUM &&
+          sig->ret.named->state == BG_NAMED_COMPLETE) {
+        return true;
+      }
+      return bg_fail(p, start, end, ANL_DIAG_UNSUPPORTED,
+                     "callbacks with aggregate return types by value are not "
+                     "supported by bindgen");
+    case BG_TYPE_FNPTR:
+      return bg_fail(p, start, end, ANL_DIAG_UNSUPPORTED,
+                     "nested function pointer types in callbacks are not "
+                     "supported by bindgen");
+  }
+  return bg_fail(p, start, end, ANL_DIAG_UNSUPPORTED,
+                 "unsupported callback return type in bindgen");
+}
+
+static bool bg_parse_declarator(bg_parser *p, bg_type base,
+                                bg_declarator_result *out);
+
+static bool bg_parse_callback_params(bg_parser *p, bg_type **out_params,
+                                     size_t *out_count) {
+  if (!bg_is_punct(&p->tok, '(')) {
+    return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
+                   "expected '(' in callback parameter list");
+  }
+  bg_advance(p);
+  if (bg_is_punct(&p->tok, ')')) {
+    bg_advance(p);
+    *out_params = NULL;
+    *out_count = 0u;
+    return true;
+  }
+  if (bg_tok_is(&p->tok, "void") && bg_is_punct(bg_peek(p), ')')) {
+    bg_advance(p);
+    bg_advance(p);
+    *out_params = NULL;
+    *out_count = 0u;
+    return true;
+  }
+  bg_type *params = NULL;
+  size_t count = 0u;
+  size_t cap = 0u;
+  for (;;) {
+    if (p->failed) {
+      return false;
+    }
+    if (p->tok.kind == BG_TOK_ELLIPSIS) {
+      return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
+                     "variadic callbacks are not supported by bindgen");
+    }
+    bg_type base;
+    if (!bg_parse_type_spec(p, &base, false, false)) {
+      return false;
+    }
+    bg_declarator_result decl;
+    if (!bg_parse_declarator(p, base, &decl)) {
+      return false;
+    }
+    if (bg_is_punct(&p->tok, '[')) {
+      return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
+                     "array types are not supported by bindgen");
+    }
+    if (bg_is_punct(&p->tok, '(')) {
+      return bg_fail(
+          p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
+          "function-type parameters are not supported by bindgen; use a "
+          "function pointer callback");
+    }
+    if (!bg_push_type(p, &params, &count, &cap, decl.type)) {
+      return false;
+    }
+    if (bg_is_punct(&p->tok, ',')) {
+      bg_advance(p);
+      if (bg_is_punct(&p->tok, ')')) {
+        return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
+                       "trailing comma in callback parameter list");
+      }
+      continue;
+    }
+    if (bg_is_punct(&p->tok, ')')) {
+      bg_advance(p);
+      break;
+    }
+    return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
+                   "expected ',' or ')' in callback parameter list");
+  }
+  *out_params = params;
+  *out_count = count;
+  return true;
+}
+
+static bool bg_parse_declarator(bg_parser *p, bg_type base,
+                                bg_declarator_result *out) {
+  memset(out, 0, sizeof(*out));
+  size_t lead_stars = 0u;
+  size_t star_start = 0u;
+  size_t star_end = 0u;
+  if (!bg_parse_star_prefix(p, &lead_stars, &star_start, &star_end)) {
+    return false;
+  }
+  if (lead_stars > 1u) {
+    return bg_fail(p, star_start, star_end, ANL_DIAG_UNSUPPORTED,
+                   base.kind == BG_TYPE_FNPTR
+                       ? "pointer-to-pointer function pointer types are not "
+                         "supported by bindgen"
+                       : "pointer-to-pointer types are not supported by "
+                         "bindgen");
+  }
+  if (bg_is_punct(&p->tok, '(')) {
+    const size_t decl_start = star_start;
+    bg_advance(p); /* consume '(' */
+    size_t inner_stars = 0u;
+    size_t inner_start = 0u;
+    size_t inner_end = 0u;
+    if (!bg_parse_star_prefix(p, &inner_stars, &inner_start, &inner_end)) {
+      return false;
+    }
+    if (inner_stars == 0u) {
+      return bg_fail(
+          p, inner_start,
+          inner_end > inner_start ? inner_end : inner_start + 1u,
+          ANL_DIAG_UNSUPPORTED,
+          "parenthesized declarators without '*' are not supported by "
+          "bindgen");
+    }
+    if (inner_stars > 1u) {
+      return bg_fail(p, inner_start, inner_end, ANL_DIAG_UNSUPPORTED,
+                     "pointer-to-pointer function pointer types are not "
+                     "supported by bindgen");
+    }
+    if (p->tok.kind == BG_TOK_IDENT) {
+      out->name = p->tok;
+      out->has_name = true;
+      bg_advance(p);
+    }
+    if (bg_is_punct(&p->tok, '(')) {
+      return bg_fail(
+          p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
+          "function returning a function pointer is not supported by bindgen");
+    }
+    if (!bg_is_punct(&p->tok, ')')) {
+      return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
+                     "expected ')' in function pointer declarator");
+    }
+    bg_advance(p);
+    if (!bg_is_punct(&p->tok, '(')) {
+      return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
+                     "expected '(' after function pointer declarator");
+    }
+    bg_cb_sig *sig = (bg_cb_sig *)bg_alloc(p, 1u, sizeof(bg_cb_sig));
+    if (sig == NULL) {
+      return false;
+    }
+    memset(sig, 0, sizeof(*sig));
+    if (!bg_parse_callback_params(p, &sig->params, &sig->param_count)) {
+      return false;
+    }
+    if (!bg_build_ptr_type(p, base, lead_stars, star_start, star_end,
+                           &sig->ret)) {
+      return false;
+    }
+    if (!bg_validate_callback_sig(p, sig, decl_start, p->tok.start)) {
+      return false;
+    }
+    out->type.kind = BG_TYPE_FNPTR;
+    out->type.sig = sig;
+    return true;
+  }
+  bg_type type;
+  if (!bg_build_ptr_type(p, base, lead_stars, star_start, star_end, &type)) {
+    return false;
+  }
+  out->type = type;
+  if (p->tok.kind == BG_TOK_IDENT) {
+    out->name = p->tok;
+    out->has_name = true;
+    bg_advance(p);
+  }
+  return true;
+}
+
 static bool bg_parse_stars(bg_parser *p, bg_type base, bg_type *out) {
   const size_t star_start = p->tok.start;
   if (bg_is_punct(&p->tok, '(')) {
     return bg_fail(
         p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
-        "function pointer and callback types are not supported by bindgen");
+        "function returning a function pointer is not supported by bindgen");
   }
-  size_t stars = 0;
+  size_t stars = 0u;
+  size_t star_end = p->tok.end;
   while (bg_is_punct(&p->tok, '*')) {
     stars += 1u;
+    star_end = p->tok.end;
     bg_advance(p);
     for (;;) {
       if (bg_tok_is(&p->tok, "const")) {
@@ -1164,15 +1508,23 @@ static bool bg_parse_stars(bg_parser *p, bg_type base, bg_type *out) {
   if (bg_is_punct(&p->tok, '(')) {
     return bg_fail(
         p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
-        "function pointer and callback types are not supported by bindgen");
+        "function returning a function pointer is not supported by bindgen");
   }
   if (stars == 1u) {
     if (base.kind == BG_TYPE_PTR || base.kind == BG_TYPE_PTR_CONST) {
-      return bg_fail(p, star_start, p->tok.start > star_start
-                                         ? p->tok.start
-                                         : star_start + 1u,
+      return bg_fail(p, star_start,
+                     p->tok.start > star_start ? p->tok.start
+                                               : star_start + 1u,
                      ANL_DIAG_UNSUPPORTED,
                      "pointer-to-pointer types are not supported by bindgen");
+    }
+    if (base.kind == BG_TYPE_FNPTR) {
+      return bg_fail(
+          p, star_start,
+          star_end > star_start ? star_end : star_start + 1u,
+          ANL_DIAG_UNSUPPORTED,
+          "pointer-to-pointer function pointer types are not supported by "
+          "bindgen");
     }
     bg_type ptr;
     memset(&ptr, 0, sizeof ptr);
@@ -1184,22 +1536,6 @@ static bool bg_parse_stars(bg_parser *p, bg_type base, bg_type *out) {
     return true;
   }
   *out = base;
-  return true;
-}
-
-static bool bg_parse_full_type(bg_parser *p, bool allow_void, bg_type *out) {
-  bg_type base;
-  if (!bg_parse_type_spec(p, &base, false, false)) {
-    return false;
-  }
-  if (!bg_parse_stars(p, base, out)) {
-    return false;
-  }
-  if (out->kind == BG_TYPE_VOID && !allow_void) {
-    return bg_fail(
-        p, p->tok.start, p->tok.end, ANL_DIAG_TYPE_INVALID,
-        "void is only allowed as a function return type or pointer target");
-  }
   return true;
 }
 
@@ -1268,6 +1604,7 @@ static bool bg_type_layout(bg_parser *p, const bg_type *type, size_t *size,
     }
     case BG_TYPE_PTR:
     case BG_TYPE_PTR_CONST:
+    case BG_TYPE_FNPTR:
       *size = 8u;
       *align = 8u;
       return true;
@@ -1369,15 +1706,15 @@ static bool bg_parse_aggregate_body(bg_parser *p, bg_named *entry) {
       if (p->failed) {
         return false;
       }
-      bg_type field_type;
-      if (!bg_parse_stars(p, base, &field_type)) {
+      bg_declarator_result decl;
+      if (!bg_parse_declarator(p, base, &decl)) {
         return false;
       }
-      if (p->tok.kind != BG_TOK_IDENT) {
+      if (!decl.has_name) {
         return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
                        "expected field name");
       }
-      const bg_token name_tok = p->tok;
+      const bg_token name_tok = decl.name;
       if (!bg_check_lower_type_name(p, &name_tok, "field name")) {
         return false;
       }
@@ -1385,7 +1722,6 @@ static bool bg_parse_aggregate_body(bg_parser *p, bg_named *entry) {
       if (field_name == NULL) {
         return false;
       }
-      bg_advance(p);
       if (bg_is_punct(&p->tok, ':')) {
         return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
                        "bit-fields are not supported by bindgen");
@@ -1397,10 +1733,10 @@ static bool bg_parse_aggregate_body(bg_parser *p, bg_named *entry) {
       if (bg_is_punct(&p->tok, '(')) {
         return bg_fail(
             p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
-            "function pointer and callback types are not supported by "
-            "bindgen");
+            "function-type fields are not supported by bindgen; use a "
+            "function pointer callback");
       }
-      if (!bg_validate_value_type(p, &field_type, name_tok.start,
+      if (!bg_validate_value_type(p, &decl.type, name_tok.start,
                                   name_tok.end)) {
         return false;
       }
@@ -1416,7 +1752,7 @@ static bool bg_parse_aggregate_body(bg_parser *p, bg_named *entry) {
       memset(&field, 0, sizeof field);
       field.name = field_name;
       field.name_len = name_tok.len;
-      field.type = field_type;
+      field.type = decl.type;
       if (!bg_push_field(p, entry, field)) {
         return false;
       }
@@ -1881,43 +2217,35 @@ static bool bg_parse_params(bg_parser *p, bg_fn *fn) {
       return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
                      "variadic C functions are not supported by bindgen");
     }
-    if (bg_is_punct(&p->tok, '(')) {
-      return bg_fail(
-          p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
-          "function pointer and callback types are not supported by bindgen");
-    }
     const size_t type_start = p->tok.start;
     bg_param param;
     memset(&param, 0, sizeof param);
-    if (!bg_parse_full_type(p, false, &param.type)) {
+    bg_type base;
+    if (!bg_parse_type_spec(p, &base, false, false)) {
       return false;
+    }
+    bg_declarator_result decl;
+    if (!bg_parse_declarator(p, base, &decl)) {
+      return false;
+    }
+    if (bg_is_punct(&p->tok, '[')) {
+      return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
+                     "array types are not supported by bindgen");
+    }
+    if (bg_is_punct(&p->tok, '(')) {
+      return bg_fail(
+          p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
+          "plain function-typed parameters are not supported by bindgen; use "
+          "a function pointer callback");
+    }
+    param.type = decl.type;
+    if (decl.has_name) {
+      param.raw_name = decl.name.text;
+      param.raw_len = decl.name.len;
+      param.has_raw = true;
     }
     if (!bg_validate_value_type(p, &param.type, type_start, p->tok.start)) {
       return false;
-    }
-    if (bg_is_punct(&p->tok, '(')) {
-      return bg_fail(
-          p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
-          "function pointer and callback types are not supported by bindgen");
-    }
-    if (bg_is_punct(&p->tok, '[')) {
-      return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
-                     "array types are not supported by bindgen");
-    }
-    if (p->tok.kind == BG_TOK_IDENT) {
-      param.raw_name = p->tok.text;
-      param.raw_len = p->tok.len;
-      param.has_raw = true;
-      bg_advance(p);
-    }
-    if (bg_is_punct(&p->tok, '[')) {
-      return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
-                     "array types are not supported by bindgen");
-    }
-    if (bg_is_punct(&p->tok, '(')) {
-      return bg_fail(
-          p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
-          "function pointer and callback types are not supported by bindgen");
     }
     if (!bg_push_param(p, &params, &count, &cap, param)) {
       return false;
@@ -1999,15 +2327,15 @@ static bool bg_parse_typedef(bg_parser *p) {
     if (p->failed) {
       return false;
     }
-    bg_type type;
-    if (!bg_parse_stars(p, base, &type)) {
+    bg_declarator_result decl;
+    if (!bg_parse_declarator(p, base, &decl)) {
       return false;
     }
-    if (p->tok.kind != BG_TOK_IDENT) {
+    if (!decl.has_name) {
       return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
                      "expected typedef name");
     }
-    const bg_token name_tok = p->tok;
+    const bg_token name_tok = decl.name;
     if (!bg_is_identifier(name_tok.text, name_tok.len)) {
       return bg_fail(p, name_tok.start, name_tok.end, ANL_DIAG_FORMAT,
                      "expected typedef name");
@@ -2026,6 +2354,7 @@ static bool bg_parse_typedef(bg_parser *p) {
                      "duplicate typedef '%.*s'", (int)name_tok.len,
                      name_tok.text);
     }
+    const bg_type type = decl.type;
     if (base.kind == BG_TYPE_NAMED && base.named != NULL &&
         base.named->tag == NULL && base.named->emit_name == NULL) {
       if (type.kind != BG_TYPE_NAMED || type.named != base.named) {
@@ -2053,7 +2382,14 @@ static bool bg_parse_typedef(bg_parser *p) {
       return bg_fail(p, name_tok.start, name_tok.end, ANL_DIAG_UNSUPPORTED,
                      "typedef of void is not supported by bindgen");
     }
-    bg_advance(p);
+    if (type.kind == BG_TYPE_FNPTR &&
+        !bg_is_lower_name(name_tok.text, name_tok.len)) {
+      return bg_fail(
+          p, name_tok.start, name_tok.end, ANL_DIAG_E_FFI_ABI,
+          "callback typedef name '%.*s' is not a lowercase identifier "
+          "required for an .anlbind binding ID",
+          (int)name_tok.len, name_tok.text);
+    }
     if (bg_is_punct(&p->tok, '[')) {
       return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
                      "array types are not supported by bindgen");
@@ -2061,7 +2397,8 @@ static bool bg_parse_typedef(bg_parser *p) {
     if (bg_is_punct(&p->tok, '(')) {
       return bg_fail(
           p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
-          "function pointer and callback types are not supported by bindgen");
+          "function types are not supported by bindgen; use a function "
+          "pointer typedef");
     }
     if (!bg_push_typedef(p, name, name_tok.len, type)) {
       return false;
@@ -2122,6 +2459,11 @@ static bool bg_parse_declaration(bg_parser *p) {
   bg_type ret;
   if (!bg_parse_stars(p, base, &ret)) {
     return false;
+  }
+  if (ret.kind == BG_TYPE_FNPTR) {
+    return bg_fail(
+        p, type_start, p->tok.start, ANL_DIAG_UNSUPPORTED,
+        "function returning a function pointer is not supported by bindgen");
   }
   if (ret.kind != BG_TYPE_VOID &&
       !bg_validate_value_type(p, &ret, type_start, p->tok.start)) {
@@ -2279,6 +2621,23 @@ static bool bg_append_type(anl_buf *out, const bg_type *type) {
              bg_append_str(out, type->inner_named->emit_name);
       }
       return ok && anl_buf_append_byte(out, (unsigned char)')');
+    }
+    case BG_TYPE_FNPTR: {
+      if (type->sig == NULL) {
+        return false;
+      }
+      if (!bg_append_str(out, "(fnptr (params")) {
+        return false;
+      }
+      for (size_t i = 0; i < type->sig->param_count; ++i) {
+        if (!anl_buf_append_byte(out, (unsigned char)' ') ||
+            !bg_append_type(out, &type->sig->params[i])) {
+          return false;
+        }
+      }
+      return bg_append_str(out, ") (ret ") &&
+             bg_append_type(out, &type->sig->ret) &&
+             bg_append_str(out, "))");
     }
   }
   return false;
