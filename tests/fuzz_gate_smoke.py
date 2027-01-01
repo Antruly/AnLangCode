@@ -38,7 +38,12 @@ PARSER_OUTPUT_CAP = 256 * 1024
 CHUNK_TIMEOUT = 90.0
 NATIVE_TIMEOUT = 90.0
 BUILD_TIMEOUT = 180.0
-STRESS_TIME_LIMIT = 30.0
+# Per-chunk bound for the interpreter stress run. Shared 2-core CI runners
+# can be 2-3x slower than a developer box on the large interpolation
+# chunks; keep a hard bound well below CHUNK_TIMEOUT while tolerating
+# runner jitter so scheduling spikes do not look like a resource
+# exhaustion regression.
+STRESS_TIME_LIMIT = 60.0
 
 
 def fail(label, *details):

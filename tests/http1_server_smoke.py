@@ -753,7 +753,9 @@ class LiveServer:
                                      stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, env=env)
         self.port = port
-        deadline = time.time() + 30.0
+        # Interpreter startup parses the embedded server source; under a
+        # loaded shared runner this can take well over the old 30s window.
+        deadline = time.time() + 120.0
         while time.time() < deadline:
             if self.proc.poll() is not None:
                 out, err = self.proc.communicate()

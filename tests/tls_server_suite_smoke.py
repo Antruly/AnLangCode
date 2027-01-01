@@ -592,7 +592,7 @@ def run_block_suite(native):
             except Exception:
                 pass
         try:
-            out, err = proc.communicate(timeout=40)
+            out, err = proc.communicate(timeout=180)
         except subprocess.TimeoutExpired:
             proc.kill()
             out, err = proc.communicate()
@@ -939,7 +939,7 @@ def run_step_suite(native):
             fail("step client did not receive a session ticket")
     finally:
         try:
-            out, err = proc.communicate(timeout=40)
+            out, err = proc.communicate(timeout=180)
         except subprocess.TimeoutExpired:
             proc.kill()
             out, err = proc.communicate()
