@@ -4106,28 +4106,15 @@ static bool bg_cexpr_find_enum_constant(bg_parser *p, const char *name,
   return false;
 }
 
-static bool bg_cexpr_is_type_keyword(const bg_cexpr_tok *t) {
-  static const char *const names[] = {
-      "void",    "char",     "short",  "int",      "long",   "float",
-      "double",  "signed",   "unsigned", "_Bool", "_Complex", "const",
-      "volatile", "struct", "union",  "enum",
-  };
-  for (size_t i = 0; i < sizeof names / sizeof names[0]; ++i) {
-    if (bg_cexpr_tok_is_name(t, names[i])) {
-      return true;
-    }
-  }
-  return false;
-}
-
 static bool bg_cexpr_parse_ternary(bg_cexpr_ctx *ctx, bg_cval *out);
+static bool bg_cexpr_parse_unary(bg_cexpr_ctx *ctx, bg_cval *out);
 
 static bool bg_cexpr_punct_is(const bg_cexpr_tok *t, char c) {
   return t->kind == CE_TOK_PUNCT && t->len == 1u && t->text[0] == c;
 }
 
-static bool bg_cexpr_tok_is_sizeof_type_start(const bg_cexpr_tok *t,
-                                              bg_parser *p) {
+static bool bg_cexpr_tok_is_type_start(const bg_cexpr_tok *t,
+                                       bg_parser *p) {
   static const char *const keywords[] = {
       "void",   "_Bool",    "bool",   "char",     "short",   "int",
       "long",   "float",    "double", "signed",   "unsigned", "const",
@@ -4257,7 +4244,7 @@ static bool bg_cexpr_parse_sizeof(bg_cexpr_ctx *ctx, bg_cval *out) {
     return bg_cexpr_fail(ctx, open_start, ctx->tok.end, ANL_DIAG_FORMAT,
                          "expected type name inside sizeof");
   }
-  if (!bg_cexpr_tok_is_sizeof_type_start(&ctx->tok, p)) {
+  if (!bg_cexpr_tok_is_type_start(&ctx->tok, p)) {
     return bg_cexpr_fail(
         ctx, ctx->tok.start, ctx->tok.end, ANL_DIAG_UNSUPPORTED,
         "sizeof of expressions is not supported in bindgen constant "
@@ -4760,6 +4747,505 @@ static bool bg_cexpr_parse_sizeof(bg_cexpr_ctx *ctx, bg_cval *out) {
   return true;
 }
 
+/* ---- Cast target types in constant expressions ----------------------- */
+
+static bool bg_cexpr_cast_non_integer(bg_cexpr_ctx *ctx, size_t start,
+                                      size_t end) {
+  return bg_cexpr_fail(ctx, start, end, ANL_DIAG_UNSUPPORTED,
+                       "casts to non-integer types are not supported in "
+                       "bindgen constant expressions");
+}
+
+static bool bg_cexpr_parse_cast_type(bg_cexpr_ctx *ctx, size_t open_start,
+                                     const bg_scalar_info **out_info) {
+  bg_parser *p = ctx->p;
+  const size_t type_start = ctx->tok.start;
+  bool scalar_saw = false;
+  int sign = 0; /* 0 none, 1 signed, 2 unsigned */
+  bool has_char = false;
+  bool has_short = false;
+  bool has_int = false;
+  bool has_float = false;
+  bool has_double = false;
+  bool has_void = false;
+  bool has_bool = false;
+  int long_count = 0;
+  const char *alias = NULL;
+  bool has_special = false;
+  bg_type special;
+  memset(&special, 0, sizeof special);
+
+  for (;;) {
+    const bg_cexpr_tok *t = &ctx->tok;
+    if (t->kind != CE_TOK_IDENT) {
+      break;
+    }
+    if (bg_cexpr_tok_is_name(t, "const")) {
+      if (!bg_cexpr_lex(ctx)) {
+        return false;
+      }
+      continue;
+    }
+    if (bg_cexpr_tok_is_name(t, "volatile")) {
+      if (!bg_cexpr_lex(ctx)) {
+        return false;
+      }
+      continue;
+    }
+    if (bg_cexpr_tok_is_name(t, "restrict")) {
+      return bg_cexpr_fail(ctx, t->start, t->end, ANL_DIAG_UNSUPPORTED,
+                           "qualifier 'restrict' is not supported by bindgen");
+    }
+    if (bg_cexpr_tok_is_name(t, "_Atomic")) {
+      return bg_cexpr_fail(ctx, t->start, t->end, ANL_DIAG_UNSUPPORTED,
+                           "_Atomic types are not supported by bindgen");
+    }
+    if (bg_cexpr_tok_is_name(t, "_Complex")) {
+      return bg_cexpr_fail(ctx, t->start, t->end, ANL_DIAG_UNSUPPORTED,
+                           "_Complex types are not supported by bindgen");
+    }
+    if (bg_cexpr_tok_is_name(t, "struct") ||
+        bg_cexpr_tok_is_name(t, "union") || bg_cexpr_tok_is_name(t, "enum")) {
+      if (scalar_saw || has_special) {
+        return bg_cexpr_fail(ctx, t->start, t->end, ANL_DIAG_TYPE_INVALID,
+                             "invalid C type specifier combination");
+      }
+      const bg_named_kind kind =
+          bg_cexpr_tok_is_name(t, "struct")
+              ? BG_NAMED_STRUCT
+              : (bg_cexpr_tok_is_name(t, "union") ? BG_NAMED_UNION
+                                                  : BG_NAMED_ENUM);
+      const size_t kw_start = t->start;
+      if (!bg_cexpr_lex(ctx)) {
+        return false;
+      }
+      if (bg_cexpr_punct_is(&ctx->tok, '{')) {
+        return bg_cexpr_fail(ctx, kw_start, ctx->tok.end,
+                             ANL_DIAG_UNSUPPORTED,
+                             "unsupported cast type form in bindgen");
+      }
+      if (ctx->tok.kind != CE_TOK_IDENT) {
+        return bg_cexpr_fail(ctx, kw_start, ctx->tok.end, ANL_DIAG_FORMAT,
+                             "expected %s tag name in constant expression "
+                             "cast",
+                             bg_kind_name(kind));
+      }
+      const bg_cexpr_tok tag_tok = ctx->tok;
+      if (!bg_cexpr_lex(ctx)) {
+        return false;
+      }
+      if (bg_cexpr_punct_is(&ctx->tok, '{')) {
+        return bg_cexpr_fail(ctx, tag_tok.start, ctx->tok.end,
+                             ANL_DIAG_UNSUPPORTED,
+                             "unsupported cast type form in bindgen");
+      }
+      bg_named *entry = bg_find_tag(p, tag_tok.text, tag_tok.len);
+      if (entry == NULL) {
+        return bg_cexpr_fail(ctx, tag_tok.start, tag_tok.end,
+                             ANL_DIAG_TYPE_INVALID,
+                             "unknown type '%.*s' in constant expression cast",
+                             (int)tag_tok.len, tag_tok.text);
+      }
+      if (entry->kind != kind) {
+        return bg_cexpr_fail(ctx, tag_tok.start, tag_tok.end,
+                             ANL_DIAG_TYPE_INVALID,
+                             "tag '%.*s' is not a %s in constant expression "
+                             "cast",
+                             (int)tag_tok.len, tag_tok.text,
+                             bg_kind_name(kind));
+      }
+      memset(&special, 0, sizeof special);
+      special.kind = BG_TYPE_NAMED;
+      special.named = entry;
+      has_special = true;
+      continue;
+    }
+    if (!scalar_saw && !has_special) {
+      const char *mapped = bg_alias_scalar_name(t->text, t->len);
+      if (mapped != NULL) {
+        if (alias != NULL) {
+          return bg_cexpr_fail(ctx, t->start, t->end, ANL_DIAG_TYPE_INVALID,
+                               "invalid C type specifier combination");
+        }
+        alias = mapped;
+        scalar_saw = true;
+        if (!bg_cexpr_lex(ctx)) {
+          return false;
+        }
+        continue;
+      }
+    }
+    if (bg_cexpr_tok_is_name(t, "signed")) {
+      if (has_special || sign != 0) {
+        return bg_cexpr_fail(ctx, t->start, t->end, ANL_DIAG_TYPE_INVALID,
+                             "invalid C type specifier combination");
+      }
+      sign = 1;
+      scalar_saw = true;
+      if (!bg_cexpr_lex(ctx)) {
+        return false;
+      }
+      continue;
+    }
+    if (bg_cexpr_tok_is_name(t, "unsigned")) {
+      if (has_special || sign != 0) {
+        return bg_cexpr_fail(ctx, t->start, t->end, ANL_DIAG_TYPE_INVALID,
+                             "invalid C type specifier combination");
+      }
+      sign = 2;
+      scalar_saw = true;
+      if (!bg_cexpr_lex(ctx)) {
+        return false;
+      }
+      continue;
+    }
+    if (bg_cexpr_tok_is_name(t, "char")) {
+      if (has_special || has_char) {
+        return bg_cexpr_fail(ctx, t->start, t->end, ANL_DIAG_TYPE_INVALID,
+                             "invalid C type specifier combination");
+      }
+      has_char = true;
+      scalar_saw = true;
+      if (!bg_cexpr_lex(ctx)) {
+        return false;
+      }
+      continue;
+    }
+    if (bg_cexpr_tok_is_name(t, "short")) {
+      if (has_special || has_short) {
+        return bg_cexpr_fail(ctx, t->start, t->end, ANL_DIAG_TYPE_INVALID,
+                             "invalid C type specifier combination");
+      }
+      has_short = true;
+      scalar_saw = true;
+      if (!bg_cexpr_lex(ctx)) {
+        return false;
+      }
+      continue;
+    }
+    if (bg_cexpr_tok_is_name(t, "int")) {
+      if (has_special || has_int) {
+        return bg_cexpr_fail(ctx, t->start, t->end, ANL_DIAG_TYPE_INVALID,
+                             "invalid C type specifier combination");
+      }
+      has_int = true;
+      scalar_saw = true;
+      if (!bg_cexpr_lex(ctx)) {
+        return false;
+      }
+      continue;
+    }
+    if (bg_cexpr_tok_is_name(t, "long")) {
+      if (has_special) {
+        return bg_cexpr_fail(ctx, t->start, t->end, ANL_DIAG_TYPE_INVALID,
+                             "invalid C type specifier combination");
+      }
+      long_count += 1;
+      if (long_count > 2) {
+        return bg_cexpr_fail(ctx, t->start, t->end, ANL_DIAG_TYPE_INVALID,
+                             "invalid C type specifier combination");
+      }
+      scalar_saw = true;
+      if (!bg_cexpr_lex(ctx)) {
+        return false;
+      }
+      continue;
+    }
+    if (bg_cexpr_tok_is_name(t, "float")) {
+      if (has_special || has_float) {
+        return bg_cexpr_fail(ctx, t->start, t->end, ANL_DIAG_TYPE_INVALID,
+                             "invalid C type specifier combination");
+      }
+      has_float = true;
+      scalar_saw = true;
+      if (!bg_cexpr_lex(ctx)) {
+        return false;
+      }
+      continue;
+    }
+    if (bg_cexpr_tok_is_name(t, "double")) {
+      if (has_special || has_double) {
+        return bg_cexpr_fail(ctx, t->start, t->end, ANL_DIAG_TYPE_INVALID,
+                             "invalid C type specifier combination");
+      }
+      has_double = true;
+      scalar_saw = true;
+      if (!bg_cexpr_lex(ctx)) {
+        return false;
+      }
+      continue;
+    }
+    if (bg_cexpr_tok_is_name(t, "void")) {
+      if (has_special || has_void) {
+        return bg_cexpr_fail(ctx, t->start, t->end, ANL_DIAG_TYPE_INVALID,
+                             "invalid C type specifier combination");
+      }
+      has_void = true;
+      scalar_saw = true;
+      if (!bg_cexpr_lex(ctx)) {
+        return false;
+      }
+      continue;
+    }
+    if (bg_cexpr_tok_is_name(t, "_Bool") || bg_cexpr_tok_is_name(t, "bool")) {
+      if (has_special || has_bool) {
+        return bg_cexpr_fail(ctx, t->start, t->end, ANL_DIAG_TYPE_INVALID,
+                             "invalid C type specifier combination");
+      }
+      has_bool = true;
+      scalar_saw = true;
+      if (!bg_cexpr_lex(ctx)) {
+        return false;
+      }
+      continue;
+    }
+    if (!scalar_saw && !has_special) {
+      const bg_typedef *td = bg_find_typedef(p, t->text, t->len);
+      if (td != NULL) {
+        special = td->type;
+        has_special = true;
+        if (!bg_cexpr_lex(ctx)) {
+          return false;
+        }
+        continue;
+      }
+    }
+    break;
+  }
+  if (!scalar_saw && !has_special) {
+    if (ctx->tok.kind == CE_TOK_IDENT) {
+      return bg_cexpr_fail(ctx, ctx->tok.start, ctx->tok.end,
+                           ANL_DIAG_TYPE_INVALID,
+                           "unknown type '%.*s' in constant expression cast",
+                           (int)ctx->tok.len, ctx->tok.text);
+    }
+    return bg_cexpr_fail(ctx, open_start, ctx->tok.end, ANL_DIAG_FORMAT,
+                         "expected type name in constant expression cast");
+  }
+  bg_type base;
+  memset(&base, 0, sizeof base);
+  bool resolved = false;
+  if (has_special) {
+    if (scalar_saw || alias != NULL || sign != 0 || has_char || has_short ||
+        has_int || long_count > 0 || has_float || has_double || has_void ||
+        has_bool) {
+      return bg_cexpr_fail(ctx, type_start, ctx->tok.start,
+                           ANL_DIAG_TYPE_INVALID,
+                           "invalid C type specifier combination");
+    }
+    base = special;
+    resolved = true;
+  }
+  if (!resolved && alias != NULL) {
+    if (sign != 0 || has_char || has_short || has_int || long_count > 0 ||
+        has_float || has_double || has_void || has_bool) {
+      return bg_cexpr_fail(ctx, type_start, ctx->tok.start,
+                           ANL_DIAG_TYPE_INVALID,
+                           "invalid C type specifier combination");
+    }
+    base.kind = BG_TYPE_SCALAR;
+    base.name = alias;
+    resolved = true;
+  }
+  if (!resolved && has_void) {
+    if (sign != 0 || has_char || has_short || has_int || long_count > 0 ||
+        has_float || has_double || has_bool) {
+      return bg_cexpr_fail(ctx, type_start, ctx->tok.start,
+                           ANL_DIAG_TYPE_INVALID,
+                           "invalid C type specifier combination");
+    }
+    base.kind = BG_TYPE_VOID;
+    resolved = true;
+  }
+  if (!resolved && has_bool) {
+    if (sign != 0 || has_char || has_short || has_int || long_count > 0 ||
+        has_float || has_double) {
+      return bg_cexpr_fail(ctx, type_start, ctx->tok.start,
+                           ANL_DIAG_TYPE_INVALID,
+                           "invalid C type specifier combination");
+    }
+    base.kind = BG_TYPE_SCALAR;
+    base.name = "c-bool";
+    resolved = true;
+  }
+  if (!resolved && has_double && long_count > 0) {
+    return bg_cexpr_fail(ctx, type_start, ctx->tok.start, ANL_DIAG_UNSUPPORTED,
+                         "long double is not supported by bindgen");
+  }
+  if (!resolved && has_float) {
+    if (sign != 0 || has_char || has_short || has_int || long_count > 0 ||
+        has_double) {
+      return bg_cexpr_fail(ctx, type_start, ctx->tok.start,
+                           ANL_DIAG_TYPE_INVALID,
+                           "invalid C type specifier combination");
+    }
+    base.kind = BG_TYPE_SCALAR;
+    base.name = "c-float";
+    resolved = true;
+  }
+  if (!resolved && has_double) {
+    if (sign != 0 || has_char || has_short || has_int) {
+      return bg_cexpr_fail(ctx, type_start, ctx->tok.start,
+                           ANL_DIAG_TYPE_INVALID,
+                           "invalid C type specifier combination");
+    }
+    base.kind = BG_TYPE_SCALAR;
+    base.name = "c-double";
+    resolved = true;
+  }
+  if (!resolved && has_char) {
+    if (has_short || has_int || long_count > 0) {
+      return bg_cexpr_fail(ctx, type_start, ctx->tok.start,
+                           ANL_DIAG_TYPE_INVALID,
+                           "invalid C type specifier combination");
+    }
+    base.kind = BG_TYPE_SCALAR;
+    base.name = sign == 1 ? "c-schar" : (sign == 2 ? "c-uchar" : "c-char");
+    resolved = true;
+  }
+  if (!resolved && has_short) {
+    if (long_count > 0) {
+      return bg_cexpr_fail(ctx, type_start, ctx->tok.start,
+                           ANL_DIAG_TYPE_INVALID,
+                           "invalid C type specifier combination");
+    }
+    base.kind = BG_TYPE_SCALAR;
+    base.name = sign == 2 ? "c-ushort" : "c-short";
+    resolved = true;
+  }
+  if (!resolved && long_count > 0) {
+    base.kind = BG_TYPE_SCALAR;
+    if (long_count == 2) {
+      base.name = sign == 2 ? "c-ullong" : "c-llong";
+    } else {
+      base.name = sign == 2 ? "c-ulong" : "c-long";
+    }
+    resolved = true;
+  }
+  if (!resolved && (has_int || sign != 0)) {
+    base.kind = BG_TYPE_SCALAR;
+    base.name = sign == 2 ? "c-uint" : "c-int";
+    resolved = true;
+  }
+  if (!resolved) {
+    return bg_cexpr_fail(ctx, type_start, ctx->tok.start,
+                         ANL_DIAG_TYPE_INVALID,
+                         "invalid C type specifier combination");
+  }
+
+  if (bg_cexpr_punct_is(&ctx->tok, '*') ||
+      bg_cexpr_punct_is(&ctx->tok, '[') ||
+      bg_cexpr_punct_is(&ctx->tok, '(')) {
+    return bg_cexpr_cast_non_integer(ctx, type_start, ctx->tok.end);
+  }
+  if (!bg_cexpr_punct_is(&ctx->tok, ')')) {
+    return bg_cexpr_fail(ctx, open_start, ctx->tok.end, ANL_DIAG_FORMAT,
+                         "expected ')' after cast type name in constant "
+                         "expression");
+  }
+
+  const bg_scalar_info *info = NULL;
+  switch (base.kind) {
+    case BG_TYPE_SCALAR:
+      info = bg_scalar_lookup(base.name);
+      if (info == NULL) {
+        return bg_cexpr_fail(ctx, type_start, ctx->tok.start,
+                             ANL_DIAG_TYPE_INVALID,
+                             "invalid scalar type in constant expression "
+                             "cast");
+      }
+      if (strcmp(info->name, "c-bool") != 0 && !info->is_integer) {
+        return bg_cexpr_cast_non_integer(ctx, type_start, ctx->tok.start);
+      }
+      break;
+    case BG_TYPE_NAMED: {
+      bg_named *entry = base.named;
+      if (entry == NULL) {
+        return bg_cexpr_fail(ctx, type_start, ctx->tok.start,
+                             ANL_DIAG_TYPE_INVALID,
+                             "unknown type in constant expression cast");
+      }
+      if (entry->kind != BG_NAMED_ENUM) {
+        return bg_cexpr_cast_non_integer(ctx, type_start, ctx->tok.start);
+      }
+      if (entry->state != BG_NAMED_COMPLETE) {
+        return bg_cexpr_fail(ctx, type_start, ctx->tok.start,
+                             ANL_DIAG_UNSUPPORTED,
+                             "incomplete enum '%s' cannot be used in a cast "
+                             "in bindgen",
+                             bg_named_label(entry));
+      }
+      info = bg_scalar_lookup(entry->underlying.name);
+      if (info == NULL || !info->is_integer) {
+        return bg_cexpr_fail(ctx, type_start, ctx->tok.start,
+                             ANL_DIAG_TYPE_INVALID,
+                             "invalid enum underlying type in constant "
+                             "expression cast");
+      }
+      break;
+    }
+    default:
+      return bg_cexpr_cast_non_integer(ctx, type_start, ctx->tok.start);
+  }
+  *out_info = info;
+  return true;
+}
+
+/* Converts a 64-bit two's-complement value to the cast target width and
+ * signedness. Signed targets sign-extend from the target width; unsigned
+ * targets zero-extend and mark the result unsigned. `_Bool` maps zero to 0
+ * and any non-zero value to 1 (unsigned, matching c-bool's table entry). */
+static bg_cval bg_cexpr_cast_value(bg_cval v, const bg_scalar_info *info) {
+  bg_cval r;
+  memset(&r, 0, sizeof r);
+  if (strcmp(info->name, "c-bool") == 0) {
+    r.bits = bg_cexpr_nonzero(v) ? 1u : 0u;
+    r.unsig = !info->is_signed;
+    return r;
+  }
+  const unsigned bits = info->bits;
+  const uint64_t mask =
+      bits >= 64u ? UINT64_MAX : (((uint64_t)1u << bits) - 1u);
+  uint64_t value = v.bits & mask;
+  if (info->is_signed) {
+    if (bits < 64u && bits > 0u &&
+        (value & ((uint64_t)1u << (bits - 1u))) != 0u) {
+      value |= ~mask;
+    }
+    r.bits = value;
+    r.unsig = false;
+  } else {
+    r.bits = value;
+    r.unsig = true;
+  }
+  return r;
+}
+
+/* Parses `( TYPE ) cast-expression` after the opening '(' and first type
+ * token have been consumed by the caller. Only integer scalar targets
+ * (including `_Bool`/`bool`, integer typedefs and complete enum types) are
+ * accepted; non-integer targets and unknown tags are stable rejections. */
+static bool bg_cexpr_parse_cast(bg_cexpr_ctx *ctx, size_t open_start,
+                                bg_cval *out) {
+  if (!ctx->p->baseline_abi) {
+    return bg_cexpr_fail(ctx, open_start, ctx->tok.end, ANL_DIAG_UNSUPPORTED,
+                         "casts require the baseline x86-64 SysV target");
+  }
+  const bg_scalar_info *info = NULL;
+  if (!bg_cexpr_parse_cast_type(ctx, open_start, &info)) {
+    return false;
+  }
+  if (!bg_cexpr_lex(ctx)) {
+    return false;
+  }
+  bg_cval operand;
+  if (!bg_cexpr_parse_unary(ctx, &operand)) {
+    return false;
+  }
+  *out = bg_cexpr_cast_value(operand, info);
+  return true;
+}
+
 /* Evaluates a macro replacement body as a full integer constant expression.
  * All diagnostics inside the body are anchored at the outermost use site. */
 static bool bg_cexpr_eval_macro(bg_parser *p, const bg_cexpr_ctx *outer,
@@ -4950,16 +5436,25 @@ static bool bg_cexpr_parse_primary(bg_cexpr_ctx *ctx, bg_cval *out) {
     if (!bg_cexpr_lex(ctx)) {
       return false;
     }
-    /* Casts are out of scope: '(' followed by a type keyword or a declared
-     * typedef name is rejected instead of being misparsed. */
+    /* A cast starts with '(' followed by a type-start token (qualifier, type
+     * keyword, struct/union/enum, built-in alias or known typedef). Other
+     * parenthesized tokens such as `(3)` or `(A)` stay expressions. */
     if (ctx->tok.kind == CE_TOK_IDENT &&
-        (bg_cexpr_is_type_keyword(&ctx->tok) ||
-         bg_find_typedef(p, ctx->tok.text, ctx->tok.len) != NULL)) {
+        bg_cexpr_tok_is_type_start(&ctx->tok, p)) {
+      if (ctx->pp_if) {
+        ctx->depth -= 1u;
+        return bg_cexpr_fail(ctx, open_start, ctx->tok.end,
+                             ANL_DIAG_UNSUPPORTED,
+                             "casts are not supported in bindgen constant "
+                             "expressions");
+      }
+      bg_cval cast_value;
+      if (!bg_cexpr_parse_cast(ctx, open_start, &cast_value)) {
+        return false;
+      }
       ctx->depth -= 1u;
-      return bg_cexpr_fail(ctx, open_start, ctx->tok.end,
-                           ANL_DIAG_UNSUPPORTED,
-                           "casts are not supported in bindgen constant "
-                           "expressions");
+      *out = cast_value;
+      return true;
     }
     bg_cval inner;
     if (!bg_cexpr_parse_ternary(ctx, &inner)) {

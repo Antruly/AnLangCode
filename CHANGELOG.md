@@ -11,6 +11,52 @@ conventional commit subjects.
 
 ### Added
 
+- Support bounded integer type casts in bindgen constant expressions
+  (`src/ffi/bindgen.c`, `tests/bindgen_smoke.py`, `make bindgen-test` /
+  `BINDGEN_OK`): `anlangc bindgen` now evaluates `(TYPE) expr` casts in enum
+  member initializers, fixed array lengths, and object-like integer macro
+  bodies evaluated in those contexts on the baseline
+  `x86_64-unknown-linux-gnu`/`sysv-amd64-v1` target. Casts act as a unary
+  prefix with existing precedence and nesting (`(int)3 + 1`,
+  `(int)(a + b)`); `(3)` and `(A)` (enum constants/macros) remain
+  parenthesized expressions. Supported targets are integer scalars
+  (`_Bool`/`bool`, `char`/`short`/`int`/`long`/`long long` signed/unsigned
+  combinations with `const`/`volatile` ignored), built-in aliases
+  (`int8_t`/`uint32_t`/`uint64_t`/`size_t`/`ssize_t`/`ptrdiff_t`, etc.) and
+  integer-scalar typedefs, and complete named or typedef enum types (using
+  their underlying integer scalar). Conversions truncate the 64-bit
+  two's-complement value to the target width: signed targets sign-extend and
+  stay signed, unsigned targets zero-extend and become unsigned, and
+  `_Bool`/`bool` maps zero to 0 and non-zero to 1 (unsigned). Results
+  integrate with existing unsigned-wins arithmetic, comparisons, ternaries,
+  UB checks, and enum/array range checks; casts do not suppress UB inside
+  the operand (`(int)(1/0)` still reports division by zero), and `sizeof`
+  works inside casts. Casts remain rejected in `#if`/`#elif` (including macro
+  bodies expanded there) with the existing `E_UNSUPPORTED`
+  `casts are not supported in bindgen constant expressions` diagnostic.
+  Rejections are stable: non-baseline targets (`casts require the baseline
+  x86-64 SysV target`), non-integer targets including float/double, pointers,
+  aggregates, arrays, functions, `void`, and non-integer typedefs (`casts to
+  non-integer types are not supported in bindgen constant expressions`),
+  `long double`, unknown tags or undeclared types (`unknown type '<tag>' in
+  constant expression cast`), tag-kind mismatches, incomplete/opaque or
+  in-progress enums (`incomplete enum '<name>' cannot be used in a cast in
+  bindgen`), anonymous struct/union/enum forms (`unsupported cast type form
+  in bindgen`), missing type/operand/`)`/tag (`FORMAT`), `restrict`/
+  `_Atomic`/`_Complex`, and invalid type specifier combinations. Tests
+  convert the existing `enum_cast_keyword`, `enum_cast_typedef`,
+  `array_expr_cast_length`, and `macro_body_cast` negatives into positives
+  while keeping `cond_if_cast` negative; add the full integer
+  width/signedness/typedef/enum/nested/binary/ternary/macro-body/array-length
+  positive matrix, a real clang-compiled cast C library with
+  dynamic/static two-backend parity and runtime checks matching the emitted
+  constants/layout, cast-free byte-identical output, non-baseline rejection,
+  and the full negative matrix. `docs/C_FFI.md` §2.1/§9,
+  `docs/ANLBIND_FORMAT.md` §3, `docs/AI_TOOLING.md`,
+  `docs/LANGUAGE_COMPLETION.md` (`abi`), `BACKLOG_AUDIT.md` (BA-004),
+  `.claude/skills`, `include/anlangc/bindgen.h`, and
+  `tests/docs_drift_smoke.py` are synchronized.
+
 - Support function-like macro defined-ness in bindgen conditionals and
   `#undef` (`src/ffi/bindgen.c`, `include/anlangc/bindgen.h`,
   `tests/bindgen_smoke.py`, `make bindgen-test` / `BINDGEN_OK`): function-like

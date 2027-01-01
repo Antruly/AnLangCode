@@ -56,8 +56,17 @@ typedef struct anl_bindgen_options {
  * with `E_UNSUPPORTED` (`function-like macro 'NAME' is not supported in
  * bindgen constant expressions`). `sizeof(TYPE)` is evaluated only in
  * enum/array constant expressions on the baseline x86-64 SysV target (not in
- * conditionals). General macro expansion and system headers remain
- * unsupported.
+ * conditionals). Integer casts `(TYPE) expr` to integer scalar keywords,
+ * built-in integer aliases/integer-scalar typedefs, and complete enum types
+ * are evaluated in the same enum/array/macro-body contexts on the baseline
+ * target: the 64-bit two's-complement value is truncated to the target width
+ * with sign-extension for signed targets and zero-extension/unsigned
+ * marking for unsigned targets (`_Bool`/`bool` maps non-zero to 1); casts
+ * inside `#if`/`#elif` and macro bodies expanded there remain rejected as
+ * `casts are not supported in bindgen constant expressions`, and
+ * non-integer/pointer/aggregate/array/void/function targets, incomplete or
+ * unknown enum types, and non-baseline targets are rejected with diagnostics.
+ * General macro expansion and system headers remain unsupported.
  */
 anl_status anl_bindgen_header(anl_arena *arena, const char *source,
                               size_t length,

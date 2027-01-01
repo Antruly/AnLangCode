@@ -19,10 +19,14 @@ compiled by clang and consumed through
 interpreter/native parity), tampered `.anlbind` contract/ABI/layout/symbol/
 enum/field/callback/global-metadata rejections, bounded integer constant
 expressions for enum member values and fixed array lengths (literals,
-character literals, parentheses, unary/binary/ternary operators and
-previously declared enum constants with stable rejections for division by
-zero, out-of-range shifts, unknown/forward/self references, sizeof/casts,
-assignment/comma/float/string forms and over-deep nesting), object-like
+character literals, parentheses, unary/binary/ternary operators,
+previously declared enum constants, bounded sizeof(TYPE) and bounded
+integer casts `(TYPE) expr` with truncating sign/zero extension and `_Bool`
+normalization, with stable rejections for division by
+zero, out-of-range shifts, unknown/forward/self references, unsupported
+sizeof forms, casts to non-integer/pointer/aggregate/array/void/function/
+incomplete-enum/unknown/anonymous or non-baseline targets, casts in
+`#if`/`#elif`, assignment/comma/float/string forms and over-deep nesting), object-like
 integer `#define`/`#undef` macros resolved only inside those constant
 expressions (nested/recursive expansion with bounded depth, quoted includes,
 redefinition/undef/ordering rules and malformed/body/type-name
@@ -4037,6 +4041,377 @@ int32_t sz_bounds_size(void) { return (int32_t)sizeof(sz_bounds); }
     NEG_COUNT += 1
 
 
+def expect_casts():
+    global CHECK_COUNT, NEG_COUNT
+    # Direct positive matrix: integer casts in enum values, macro bodies and
+    # fixed array lengths, covering widths/signedness, typedefs, enum types,
+    # qualifiers, nesting, precedence, binaries, ternaries and parenthesized
+    # expressions that must stay expressions.
+    simple = TMP / "cast_simple.h"
+    simple.write_text('''#include <stdint.h>
+#include <stddef.h>
+#define CAST_M (int)12
+#define CAST_NESTED ((signed char)200)
+#define CAST_ARR_M (int)5
+typedef int cast_t;
+typedef unsigned int cast_ut;
+typedef _Bool cast_b;
+typedef unsigned short cast_u16;
+enum cast_u8_enum : unsigned char { cast_u8_a = 1 };
+typedef enum cast_u8_enum cast_u8_enum_t;
+enum cast_s8_enum : signed char { cast_s8_a = 1 };
+typedef enum cast_s8_enum cast_s8_enum_t;
+enum cast_parens { cast_paren_a = 1, cast_paren_b = (cast_paren_a) };
+enum cast_values {
+  cv_int = (int)3,
+  cv_schar = (signed char)200,
+  cv_uchar = (unsigned char)300,
+  cv_char = (char)200,
+  cv_short = (short)65535,
+  cv_short_int = (short int)65535,
+  cv_signed_short = (signed short)65535,
+  cv_signed_short_int = (signed short int)65535,
+  cv_ushort = (unsigned short)-1,
+  cv_ushort_int = (unsigned short int)-1,
+  cv_uint_neg = (int)-1,
+  cv_signed = (signed)-1,
+  cv_signed_int = (signed int)-1,
+  cv_long = (long)-1,
+  cv_long_int = (long int)-1,
+  cv_signed_long = (signed long)-1,
+  cv_signed_long_int = (signed long int)-1,
+  cv_llong = (long long)-1,
+  cv_llong_int = (long long int)-1,
+  cv_signed_llong = (signed long long)-1,
+  cv_signed_llong_int = (signed long long int)-1,
+  cv_bool = (bool)7,
+  cv_bool_zero = (_Bool)0,
+  cv_bool_nonzero = (_Bool)256,
+  cv_td = (cast_t)5,
+  cv_tdb = (cast_b)9,
+  cv_tdu16 = (cast_u16)70000,
+  cv_const_vol = (const volatile int)7,
+  cv_const_after = (int const)8,
+  cv_nested_signed = (int)(signed char)200,
+  cv_nested_unsigned = (unsigned char)(int)300,
+  cv_prec = (int)3 + 1,
+  cv_prec_mul = (int)3 * 2,
+  cv_bin = (int)3 + (unsigned char)300,
+  cv_tern_t = 1 ? (unsigned char)300 : 0,
+  cv_tern_f = 0 ? 0 : (signed char)200,
+  cv_shift = (unsigned char)1 << 3,
+  cv_div = (signed char)200 / 2,
+  cv_sizeof = (int)sizeof(int),
+  cv_macro = CAST_M,
+  cv_macro_nested = CAST_NESTED,
+  cv_macro_paren = (CAST_M),
+  cv_enum_signed = (enum cast_s8_enum)200,
+  cv_enum_unsigned = (enum cast_u8_enum)300,
+  cv_enum_td = (cast_u8_enum_t)300,
+  cv_zero = (unsigned char)0,
+  cv_bool_neg = (_Bool)-7,
+  cv_big_trunc = (int)0x1ffffffff,
+  cv_uint32_cmp = (uint32_t)-1 == 4294967295u,
+  cv_size_cmp = (size_t)-1 == 18446744073709551615u,
+  cv_uchar_cmp = (unsigned char)-1 == 255,
+  cv_uns_cmp = (unsigned)-1 > 0,
+  cv_schar_cmp = (signed char)200 == -56,
+  cv_llong_cmp = (long long)-1 < 0,
+  cv_paren = (3),
+  cv_enum_paren = (cast_paren_a)
+};
+enum cast_u32 : unsigned int {
+  cast_u32_max = (unsigned)-1,
+  cast_u32_uint = (unsigned int)-1,
+  cast_u32_alias = (uint32_t)-1,
+  cast_u32_td = (cast_ut)-1
+};
+enum cast_u64 : unsigned long {
+  cast_u64_uint64 = (uint64_t)-1,
+  cast_u64_size = (size_t)-1,
+  cast_u64_ulong = (unsigned long)-1,
+  cast_u64_ulong_int = (unsigned long int)-1,
+  cast_u64_ullong = (unsigned long long)-1,
+  cast_u64_ullong_int = (unsigned long long int)-1,
+  cast_u64_llong_is_ull = (unsigned long long)-1
+};
+typedef int cast_arr[(int)4];
+typedef int cast_macro_arr[CAST_ARR_M];
+struct cast_shapes {
+  cast_arr a;
+  int b[(unsigned char)300];
+  char c[(short)65535 + 4];
+};
+struct cast_macro_shape { cast_macro_arr values; };
+int cast_take(struct cast_shapes s);
+''')
+    ps = bindgen(simple, None, binding_id="example.castsimple")
+    if ps.returncode != 0:
+        fail("bindgen cast positive", ps)
+    stext = ps.stdout.decode()
+    expected = [
+        "(value cast_paren_a 1)", "(value cast_paren_b 1)",
+        "(value cv_int 3)", "(value cv_schar -56)",
+        "(value cv_uchar 44)", "(value cv_char -56)",
+        "(value cv_short -1)", "(value cv_short_int -1)",
+        "(value cv_signed_short -1)", "(value cv_signed_short_int -1)",
+        "(value cv_ushort 65535)", "(value cv_ushort_int 65535)",
+        "(value cv_uint_neg -1)", "(value cv_signed -1)",
+        "(value cv_signed_int -1)", "(value cv_long -1)",
+        "(value cv_long_int -1)", "(value cv_signed_long -1)",
+        "(value cv_signed_long_int -1)", "(value cv_llong -1)",
+        "(value cv_llong_int -1)", "(value cv_signed_llong -1)",
+        "(value cv_signed_llong_int -1)", "(value cv_bool 1)",
+        "(value cv_bool_zero 0)", "(value cv_bool_nonzero 1)",
+        "(value cv_td 5)", "(value cv_tdb 1)",
+        "(value cv_tdu16 4464)", "(value cv_const_vol 7)",
+        "(value cv_const_after 8)", "(value cv_nested_signed -56)",
+        "(value cv_nested_unsigned 44)", "(value cv_prec 4)",
+        "(value cv_prec_mul 6)", "(value cv_bin 47)",
+        "(value cv_tern_t 44)", "(value cv_tern_f -56)",
+        "(value cv_shift 8)", "(value cv_div -28)",
+        "(value cv_sizeof 4)", "(value cv_macro 12)",
+        "(value cv_macro_nested -56)", "(value cv_macro_paren 12)",
+        "(value cv_enum_signed -56)", "(value cv_enum_unsigned 44)",
+        "(value cv_enum_td 44)", "(value cv_zero 0)",
+        "(value cv_bool_neg 1)", "(value cv_big_trunc -1)",
+        "(value cv_uint32_cmp 1)", "(value cv_size_cmp 1)",
+        "(value cv_uchar_cmp 1)", "(value cv_uns_cmp 1)",
+        "(value cv_schar_cmp 1)", "(value cv_llong_cmp 1)",
+        "(value cv_paren 3)", "(value cv_enum_paren 1)",
+        "(value cast_u32_max 4294967295)",
+        "(value cast_u32_uint 4294967295)",
+        "(value cast_u32_alias 4294967295)",
+        "(value cast_u32_td 4294967295)",
+        "(value cast_u64_uint64 18446744073709551615)",
+        "(value cast_u64_size 18446744073709551615)",
+        "(value cast_u64_ulong 18446744073709551615)",
+        "(value cast_u64_ulong_int 18446744073709551615)",
+        "(value cast_u64_ullong 18446744073709551615)",
+        "(value cast_u64_ullong_int 18446744073709551615)",
+        "(value cast_u64_llong_is_ull 18446744073709551615)",
+        "(field a (array c-int 4))",
+        "(field b (array c-int 44))",
+        "(field c (array c-char 3))",
+        "(field values (array c-int 5))",
+        "(layout-check (size 196) (align 4) (offset a 0) "
+        "(offset b 16) (offset c 192))",
+        "(layout-check (size 20) (align 4) (offset values 0))",
+    ]
+    for needle in expected:
+        if needle not in stext:
+            fail(f"bindgen cast output missing {needle!r}", extra=stext)
+    CHECK_COUNT += 1
+
+    # Real clang-compiled C library using casts in enum values, macro bodies
+    # and fixed array lengths, with dynamic/static two-backend parity and
+    # runtime checks matching the emitted constants/layout.
+    castdir = TMP / "cast_lib"
+    castdir.mkdir()
+    header = castdir / "castlib.h"
+    header.write_text('''#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+
+typedef int cast_i32;
+typedef unsigned short cast_u16;
+typedef unsigned char cast_u8;
+typedef signed char cast_s8;
+typedef _Bool cast_bool;
+
+#define CAST_N (int)16
+#define CAST_SIGNED ((signed char)200)
+#define CAST_ARRAY_LEN ((unsigned char)300)
+
+enum cast_mode : unsigned char {
+  cast_mode_a = (cast_u8)300,
+  cast_mode_b = (int)(100 + 50),
+  cast_mode_c = (unsigned char)(cast_mode_a + 10),
+  cast_mode_d = (signed char)200 + 60
+};
+typedef enum cast_mode cast_mode_t;
+
+enum cast_wide : unsigned long {
+  cast_wide_max = (size_t)-1,
+  cast_wide_mask = (uint32_t)-1
+};
+
+typedef int cast_arr[CAST_N];
+typedef int cast_array_expr[CAST_ARRAY_LEN];
+
+struct cast_layout {
+  cast_arr values;
+  cast_array_expr data;
+  char tail[(short)65535 + 3];
+};
+
+int32_t cast_checks(void);
+int32_t cast_compute(void);
+int32_t cast_macro_sum(void);
+int32_t cast_enum_value(void);
+int32_t cast_layout_size(void);
+''')
+    src = castdir / "castlib.c"
+    src.write_text('''#include "castlib.h"
+#include <stddef.h>
+int32_t cast_checks(void) {
+  if (cast_mode_a != 44) return 101;
+  if (cast_mode_b != 150) return 102;
+  if (cast_mode_c != 54) return 103;
+  if (cast_mode_d != 4) return 104;
+  if (cast_wide_mask != 4294967295u) return 105;
+  if ((size_t)-1 != cast_wide_max) return 106;
+  if (sizeof(cast_arr) != 64) return 107;
+  if (sizeof(cast_array_expr) != 176) return 108;
+  if (sizeof(struct cast_layout) != 244) return 109;
+  if (offsetof(struct cast_layout, values) != 0) return 110;
+  if (offsetof(struct cast_layout, data) != 64) return 111;
+  if (offsetof(struct cast_layout, tail) != 240) return 112;
+  if ((signed char)200 != -56) return 113;
+  if ((unsigned char)300 != 44) return 114;
+  if ((_Bool)7 != 1) return 115;
+  if ((int)0x1ffffffff != -1) return 116;
+  if ((uint32_t)-1 != 4294967295u) return 117;
+  if ((cast_mode_t)300 != 44) return 118;
+  if ((cast_u16)70000 != 4464) return 119;
+  if (CAST_SIGNED != -56) return 120;
+  if (CAST_N != 16) return 121;
+  return 0;
+}
+int32_t cast_compute(void) {
+  return (int32_t)((unsigned char)300 + (signed char)200);
+}
+int32_t cast_macro_sum(void) {
+  return (int32_t)(CAST_N + CAST_SIGNED);
+}
+int32_t cast_enum_value(void) { return (int32_t)cast_mode_c; }
+int32_t cast_layout_size(void) { return (int32_t)sizeof(struct cast_layout); }
+''')
+    lib = castdir / "libcastlib.so"
+    cc = run([CLANG, "-shared", "-fPIC", "-std=c23", "-I", castdir, src,
+              "-o", lib])
+    if cc.returncode != 0:
+        fail("compile cast C library", cc)
+    obj = castdir / "castlib.o"
+    cc_obj = run([CLANG, "-c", "-O2", "-fPIC", "-std=c23", "-I", castdir,
+                  src, "-o", obj])
+    if cc_obj.returncode != 0:
+        fail("compile cast static C object", cc_obj)
+    static_lib = castdir / "libcastlib.a"
+    ar = run([AR, "rcs", static_lib, obj])
+    if ar.returncode != 0:
+        fail("archive cast C library", ar)
+    binding = TMP / "castlib.anlbind"
+    pb = bindgen(header, binding, link_name="castlib", runtime_name=str(lib),
+                 binding_id="example.castlib")
+    if pb.returncode != 0:
+        fail("bindgen cast positive", pb)
+    text = binding.read_text()
+    expected_binding = [
+        "(value cast_mode_a 44)", "(value cast_mode_b 150)",
+        "(value cast_mode_c 54)", "(value cast_mode_d 4)",
+        "(value cast_wide_max 18446744073709551615)",
+        "(value cast_wide_mask 4294967295)",
+        "(field values (array c-int 16))",
+        "(field data (array c-int 44))",
+        "(field tail (array c-char 2))",
+        "(layout-check (size 244) (align 4) (offset values 0) "
+        "(offset data 64) (offset tail 240))",
+    ]
+    for needle in expected_binding:
+        if needle not in text:
+            fail(f"bindgen cast library output missing {needle!r}", extra=text)
+    CHECK_COUNT += 1
+
+    app = TMP / "castlib_app.anl"
+    app.write_text('''(anl 1 (module castlib.app)
+  (fn main (params) (ret i32) (effects io alloc abort task)
+    (println (unsafe (call.extern example.castlib cast_checks)))
+    (println (unsafe (call.extern example.castlib cast_compute)))
+    (println (unsafe (call.extern example.castlib cast_macro_sum)))
+    (println (unsafe (call.extern example.castlib cast_enum_value)))
+    (println (unsafe (call.extern example.castlib cast_layout_size)))
+    (return (const i32 0))))
+''')
+    expected_out = b"0\n-12\n-40\n54\n244\n"
+    chk = run([ANLANG, "ffi-check", ABI, binding, app])
+    if chk.returncode != 0 or b"ffi check ok:" not in chk.stdout:
+        fail("ffi-check generated cast binding", chk)
+    ir = run([ANLANG, "ffi-run", ABI, binding, app])
+    if ir.returncode != 0 or ir.stderr or ir.stdout != expected_out + b"0\n":
+        fail("ffi-run generated cast binding mismatch",
+             extra=f"stdout={ir.stdout!r}", proc=ir)
+    ll = TMP / "castlib_app.ll"
+    em = run([ANLANG, "ffi-emit-llvm", ABI, binding, app, ll])
+    if em.returncode != 0 or em.stderr or not ll.exists():
+        fail("ffi-emit-llvm generated cast binding", em)
+    exe = TMP / "castlib_app.bin"
+    cc2 = run([CLANG, "-O2", ll, "-o", exe, f"-L{castdir}", "-lcastlib",
+               f"-Wl,-rpath,{castdir}", "-lm", "-ldl"])
+    if cc2.returncode != 0 or cc2.stderr:
+        fail("clang link generated cast binding IR", cc2)
+    rn = subprocess.run([str(exe)], cwd=str(ROOT), env=clean_env(),
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        timeout=60)
+    if rn.returncode != 0 or rn.stderr or rn.stdout != expected_out:
+        fail("native generated cast binding mismatch",
+             extra=f"stdout={rn.stdout!r} expected={expected_out!r}")
+    static_exe = TMP / "castlib_app_static.bin"
+    cc_s = run([CLANG, "-O2", ll, static_lib, "-o", static_exe, "-lm",
+                "-ldl"])
+    if cc_s.returncode != 0 or cc_s.stderr:
+        fail("clang static link generated cast binding IR", cc_s)
+    rns = subprocess.run([str(static_exe)], cwd=str(ROOT), env=clean_env(),
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         timeout=60)
+    if rns.returncode != 0 or rns.stderr or rns.stdout != expected_out:
+        fail("native static generated cast binding mismatch",
+             extra=f"stdout={rns.stdout!r} expected={expected_out!r}")
+    CHECK_COUNT += 1
+
+    # Headers without casts stay byte-identical to their literal-evaluated
+    # form (the main lexer and emitter are untouched).
+    cast_h = TMP / "cast_free_plain.h"
+    cast_h.write_text(
+        "#define STABLE_N (int)4\n"
+        "enum cast_stable { cast_sa = (int)4, "
+        "cast_sb = (unsigned char)300, cast_sc = (signed char)200 };\n"
+        "typedef int cast_stable_arr[STABLE_N];\n"
+        "struct cast_stable_s { int data[(short)65535 + 5]; "
+        "cast_stable_arr vals; };\n"
+        "int take_cast_stable(struct cast_stable_s s);\n")
+    literal_h = TMP / "cast_free_literal.h"
+    literal_h.write_text(
+        "enum cast_stable { cast_sa = 4, cast_sb = 44, cast_sc = -56 };\n"
+        "typedef int cast_stable_arr[4];\n"
+        "struct cast_stable_s { int data[4]; cast_stable_arr vals; };\n"
+        "int take_cast_stable(struct cast_stable_s s);\n")
+    pb1 = bindgen(cast_h, None, binding_id="example.caststable")
+    pb2 = bindgen(literal_h, None, binding_id="example.caststable")
+    if pb1.returncode != 0 or pb2.returncode != 0:
+        fail("bindgen cast stability positive",
+             pb1 if pb1.returncode else pb2)
+    if pb1.stdout != pb2.stdout:
+        fail("cast header output changed vs literal header",
+             extra=pb1.stdout.decode())
+    CHECK_COUNT += 1
+
+    # Non-baseline targets reject casts with a stable diagnostic.
+    nonbase_h = TMP / "cast_nonbase.h"
+    nonbase_h.write_text("typedef int arr[(int)4];\nint f(int x);\n")
+    nonbase_out = TMP / "cast_nonbase.anlbind"
+    pnb = bindgen(nonbase_h, nonbase_out, target="aarch64-unknown-linux-gnu")
+    if pnb.returncode != 1:
+        fail("bindgen cast non-baseline: expected exit 1", pnb)
+    err = pnb.stderr.decode("utf-8", "replace")
+    if ("E_UNSUPPORTED" not in err or
+            "casts require the baseline x86-64 SysV target" not in err):
+        fail("bindgen cast non-baseline: missing diagnostic", pnb)
+    if nonbase_out.exists():
+        fail("bindgen cast non-baseline: wrote output on rejection")
+    NEG_COUNT += 1
+
+
 def expect_rejections():
     global NEG_COUNT
     cases = [
@@ -4160,9 +4535,6 @@ def expect_rejections():
         ("enum_self_reference",
          "enum e { a = a + 1 };",
          "E_TYPE_INVALID", "unknown enum constant"),
-        ("enum_cast_keyword",
-         "enum e { a = (int)3 };",
-         "E_UNSUPPORTED", "casts are not supported"),
         ("sizeof_void",
          "enum e { a = sizeof(void) };",
          "E_TYPE_INVALID", "invalid application of sizeof to void type"),
@@ -4252,9 +4624,6 @@ def expect_rejections():
         ("cond_elif_sizeof",
          "#if 0\n#elif sizeof(int) == 4\n#endif\nint f(void);",
          "E_UNSUPPORTED", "sizeof is not supported"),
-        ("enum_cast_typedef",
-         "typedef int t; enum e { a = (t)3 };",
-         "E_UNSUPPORTED", "casts are not supported"),
         ("enum_assignment_expr",
          "enum e { a = 1 }; enum f { b = a = 2 };",
          "FORMAT", "expected ',' or '}'"),
@@ -4451,9 +4820,6 @@ def expect_rejections():
         ("array_expr_syntax_error",
          "struct expr { int data[1 + ]; }; int f(struct expr e);",
          "FORMAT", "expected integer constant expression"),
-        ("array_expr_cast_length",
-         "struct expr { int data[(int)4]; }; int f(struct expr e);",
-         "E_UNSUPPORTED", "casts are not supported"),
         ("array_expr_zero_length",
          "struct expr { int data[2 - 2]; }; int f(struct expr e);",
          "E_UNSUPPORTED", "zero-length array"),
@@ -4518,9 +4884,6 @@ def expect_rejections():
         ("macro_undef_trailing_tokens",
          "#define X 1\n#undef X extra\nenum e { a = X };",
          "FORMAT", "malformed #undef directive: unexpected tokens"),
-        ("macro_body_cast",
-         "#define M (int)3\nenum e { a = M };",
-         "E_UNSUPPORTED", "casts are not supported"),
         ("macro_body_float",
          "#define M 1.5\nenum e { a = M };",
          "E_UNSUPPORTED", "floating-point literals are not supported"),
@@ -4603,6 +4966,98 @@ def expect_rejections():
          "E_UNSUPPORTED", "sizeof is not supported"),
         ("cond_if_cast", "#if (int)3\n#endif\nint f(void);",
          "E_UNSUPPORTED", "casts are not supported"),
+        ("cond_if_cast_alias", "#if (uint32_t)3\n#endif\nint f(void);",
+         "E_UNSUPPORTED", "casts are not supported"),
+        ("cond_elif_cast", "#if 0\n#elif (unsigned char)3\n#endif\n"
+         "int f(void);", "E_UNSUPPORTED", "casts are not supported"),
+        ("cond_if_macro_body_cast",
+         "#define CAST_M (int)3\n#if CAST_M\n#endif\nint f(void);",
+         "E_UNSUPPORTED", "casts are not supported"),
+        ("enum_cast_pointer", "enum e { a = (int *)3 };",
+         "E_UNSUPPORTED", "casts to non-integer types are not supported"),
+        ("enum_cast_void_pointer", "enum e { a = (void *)3 };",
+         "E_UNSUPPORTED", "casts to non-integer types are not supported"),
+        ("enum_cast_float", "enum e { a = (float)1 };",
+         "E_UNSUPPORTED", "casts to non-integer types are not supported"),
+        ("enum_cast_double", "enum e { a = (double)1 };",
+         "E_UNSUPPORTED", "casts to non-integer types are not supported"),
+        ("enum_cast_long_double", "enum e { a = (long double)1 };",
+         "E_UNSUPPORTED", "long double is not supported"),
+        ("enum_cast_struct",
+         "struct cast_s { int x; }; enum e { a = (struct cast_s)1 };",
+         "E_UNSUPPORTED", "casts to non-integer types are not supported"),
+        ("enum_cast_union",
+         "union cast_u { int x; }; enum e { a = (union cast_u)1 };",
+         "E_UNSUPPORTED", "casts to non-integer types are not supported"),
+        ("enum_cast_array", "enum e { a = (int[3])1 };",
+         "E_UNSUPPORTED", "casts to non-integer types are not supported"),
+        ("enum_cast_void", "enum e { a = (void)1 };",
+         "E_UNSUPPORTED", "casts to non-integer types are not supported"),
+        ("enum_cast_function", "enum e { a = (int(void))1 };",
+         "E_UNSUPPORTED", "casts to non-integer types are not supported"),
+        ("enum_cast_unknown_enum_tag", "enum e { a = (enum ghost)1 };",
+         "E_TYPE_INVALID", "unknown type 'ghost' in constant expression cast"),
+        ("enum_cast_unknown_struct_tag", "enum e { a = (struct ghost)1 };",
+         "E_TYPE_INVALID", "unknown type 'ghost' in constant expression cast"),
+        ("enum_cast_tag_kind_mismatch",
+         "struct cast_s { int x; }; enum e { a = (enum cast_s)1 };",
+         "E_TYPE_INVALID", "is not a enum in constant expression cast"),
+        ("enum_cast_incomplete_enum",
+         "enum cast_missing; enum e { a = (enum cast_missing)1 };",
+         "E_UNSUPPORTED", "incomplete enum 'cast_missing' cannot be used "
+                          "in a cast"),
+        ("enum_cast_self_enum", "enum e { a = (enum e)1 };",
+         "E_UNSUPPORTED", "incomplete enum 'e' cannot be used in a cast"),
+        ("enum_cast_typedef_float",
+         "typedef double cast_fd; enum e { a = (cast_fd)1 };",
+         "E_UNSUPPORTED", "casts to non-integer types are not supported"),
+        ("enum_cast_typedef_pointer",
+         "typedef int *cast_ip; enum e { a = (cast_ip)1 };",
+         "E_UNSUPPORTED", "casts to non-integer types are not supported"),
+        ("enum_cast_typedef_struct",
+         "struct cast_s { int x; }; typedef struct cast_s cast_st; "
+         "enum e { a = (cast_st)1 };",
+         "E_UNSUPPORTED", "casts to non-integer types are not supported"),
+        ("enum_cast_typedef_array",
+         "typedef int cast_ia[3]; enum e { a = (cast_ia)1 };",
+         "E_UNSUPPORTED", "casts to non-integer types are not supported"),
+        ("enum_cast_anonymous_struct",
+         "enum e { a = (struct { int x; })1 };",
+         "E_UNSUPPORTED", "unsupported cast type form in bindgen"),
+        ("enum_cast_anonymous_enum",
+         "enum e { a = (enum { cast_q })1 };",
+         "E_UNSUPPORTED", "unsupported cast type form in bindgen"),
+        ("enum_cast_missing_operand", "enum e { a = (int) };",
+         "FORMAT", "expected integer constant expression"),
+        ("enum_cast_missing_close_paren", "enum e { a = (int };",
+         "FORMAT", "expected ')' after cast type name"),
+        ("enum_cast_empty_parens", "enum e { a = () };",
+         "FORMAT", "expected integer constant expression"),
+        ("enum_cast_missing_type_after_const", "enum e { a = (const)1 };",
+         "FORMAT", "expected type name in constant expression cast"),
+        ("enum_cast_missing_tag_name", "enum e { a = (enum)1 };",
+         "FORMAT", "expected enum tag name in constant expression cast"),
+        ("enum_cast_unknown_type_after_const",
+         "enum e { a = (const cast_unknown)1 };",
+         "E_TYPE_INVALID",
+         "unknown type 'cast_unknown' in constant expression cast"),
+        ("enum_cast_div_zero_inside", "enum e { a = (int)(1 / 0) };",
+         "E_TYPE_INVALID", "division by zero in constant expression"),
+        ("enum_cast_mod_zero_inside", "enum e { a = (long)(5 % 0) };",
+         "E_TYPE_INVALID", "modulo by zero in constant expression"),
+        ("enum_cast_bad_shift_inside", "enum e { a = (int)(1 << 64) };",
+         "E_TYPE_INVALID", "shift count is out of range"),
+        ("enum_cast_negative_left_shift_inside",
+         "enum e { a = (int)(-1 << 1) };",
+         "E_TYPE_INVALID", "left shift of a negative value"),
+        ("enum_cast_restrict_qualifier", "enum e { a = (restrict int)1 };",
+         "E_UNSUPPORTED", "qualifier 'restrict' is not supported"),
+        ("enum_cast_atomic_type", "enum e { a = (_Atomic int)1 };",
+         "E_UNSUPPORTED", "_Atomic types are not supported"),
+        ("enum_cast_complex_type", "enum e { a = (_Complex int)1 };",
+         "E_UNSUPPORTED", "_Complex types are not supported"),
+        ("enum_cast_invalid_combo", "enum e { a = (int char)1 };",
+         "E_TYPE_INVALID", "invalid C type specifier combination"),
         ("cond_if_float", "#if 1.5\n#endif\nint f(void);",
          "E_UNSUPPORTED", "floating-point literals are not supported"),
         ("cond_if_string", "#if \"x\"\n#endif\nint f(void);",
@@ -4811,6 +5266,7 @@ try:
     expect_integer_macros()
     expect_function_like_macros()
     expect_sizeof()
+    expect_casts()
     expect_conditionals()
     expect_rejections()
 finally:
