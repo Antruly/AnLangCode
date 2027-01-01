@@ -643,6 +643,26 @@ def test_positive_borrow_mut():
             fail("local_scalar_write: lowered Core used runtime region/loan op",
                  needle)
 
+    check_positive_dual("agg_call_argument", r'''(anl 1
+  (module smoke.bm_pos_agg_arg)
+  (type struct Holder
+    (field f (closure (regions r) (params) (ret u32) (effects)
+                      (captures (borrow-mut r u32)))))
+  (fn take (params (h Holder)) (ret u32) (effects alloc)
+    (let v (call.fn (get h f)))
+    (drop h)
+    (return v))
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (write x (add (deref x) (const u32 4)))
+              (return (deref x))))
+    (let h (make Holder (field f f)))
+    (let r (call take h))
+    (set x (const u32 10))
+    (return (add r x))))
+''', expected_ret=15)
+
 
 def test_positive_core():
     global POS
@@ -1513,8 +1533,8 @@ def test_negative_borrow_mut():
 ''', "E_UNSUPPORTED", "TYPE",
        "nested closure captures of borrow-mut closures are not supported in this version")
 
-    expect_reject("agg_call_argument", '''(anl 1
-  (module smoke.bmneg_agg_arg)
+    expect_reject("agg_call_argument_use_after_move", r'''(anl 1
+  (module smoke.bm_neg_agg_arg_uam)
   (type struct Holder
     (field f (closure (regions r) (params) (ret u32) (effects)
                       (captures (borrow-mut r u32)))))
@@ -1526,9 +1546,21 @@ def test_negative_borrow_mut():
     (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
               (return (deref x))))
     (let h (make Holder (field f f)))
-    (return (call take h))))
-''', "E_UNSUPPORTED", "TYPE",
-       "passing borrow-mut closures across functions is not supported in this version")
+    (let r (call take h))
+    (drop h)
+    (return r)))
+''', "E_INIT_READ", "V1", "use of moved local")
+
+    expect_reject("agg_call_argument_callee_return_escape", r'''(anl 1
+  (module smoke.bm_neg_agg_arg_esc)
+  (type struct Holder
+    (field f (closure (regions r) (params) (ret u32) (effects)
+                      (captures (borrow-mut r u32)))))
+  (fn take (params (h Holder)) (ret Holder) (effects alloc)
+    (return h))
+  (fn main (params) (ret u32) (effects abort) (abort)))
+''', "E_REGION_ESCAPE", "REGION",
+       "closure escapes captured region r")
 
     expect_reject("agg_match_result_closure", '''(anl 1
   (module smoke.bmneg_agg_match)

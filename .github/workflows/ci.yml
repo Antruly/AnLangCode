@@ -234,6 +234,8 @@ jobs:
         run: make closures-borrow-mut-outer-agg-test
       - name: Handle payload borrow captures dual-backend and ASan/LSan gate
         run: make closures-borrow-mut-handle-test
+      - name: Borrow-mut closure aggregate arguments dual-backend and ASan/LSan gate
+        run: make closures-borrow-mut-agg-arg-test
       - name: Unsafe closure minimal slice dual-backend and ASan/LSan gate
         run: make closures-unsafe-test
       - name: Closure interop rejection contracts and interface/cache audit gate

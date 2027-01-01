@@ -381,6 +381,9 @@ closures-borrow-mut-outer-agg-test: all
 closures-borrow-mut-handle-test: all
 	python3 tests/closures_borrow_mut_handle_smoke.py
 
+closures-borrow-mut-agg-arg-test: all
+	python3 tests/closures_borrow_mut_agg_arg_smoke.py
+
 closures-unsafe-test: all
 	python3 tests/closures_unsafe_smoke.py
 

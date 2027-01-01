@@ -808,6 +808,22 @@ def gate_wiring_errors(root):
         errors.append("CI workflow missing make closures-borrow-mut-handle-test step")
     if not (root / "tests" / "closures_borrow_mut_handle_smoke.py").is_file():
         errors.append("tests/closures_borrow_mut_handle_smoke.py missing")
+    if not re.search(r"^closures-borrow-mut-agg-arg-test\s*:", make_text, re.M):
+        errors.append("Makefile target closures-borrow-mut-agg-arg-test missing")
+    if "tests/closures_borrow_mut_agg_arg_smoke.py" not in make_text:
+        errors.append("Makefile closures-borrow-mut-agg-arg-test does not run "
+                      "tests/closures_borrow_mut_agg_arg_smoke.py")
+    for needle in ("closures-borrow-mut-agg-arg-test",
+                   "tests/closures_borrow_mut_agg_arg_smoke.py",
+                   "CLOSURES_BORROW_MUT_AGG_ARG_OK"):
+        if needle not in ai_text:
+            errors.append(f"docs/AI_TOOLING.md missing {needle!r}")
+    if "closures-borrow-mut-agg-arg-test" not in read_text(root / "scripts" / "check_sync.py"):
+        errors.append("scripts/check_sync.py missing closures-borrow-mut-agg-arg-test expectation")
+    if "make closures-borrow-mut-agg-arg-test" not in read_text(root / ".github" / "workflows" / "ci.yml"):
+        errors.append("CI workflow missing make closures-borrow-mut-agg-arg-test step")
+    if not (root / "tests" / "closures_borrow_mut_agg_arg_smoke.py").is_file():
+        errors.append("tests/closures_borrow_mut_agg_arg_smoke.py missing")
     return errors
 
 

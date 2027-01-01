@@ -18,7 +18,8 @@ Covers:
   transfers/ends the source loan; remaining S3b gaps stay rejected with stable
   diagnostics (return escape including aggregate returns, nested closure
   captures, lift-body non-Copy move-out/drop and reborrow loan/access
-  conflicts, aggregate call arguments, own/shared handles, public interfaces);
+  conflicts, passed-aggregate use-after-move/return escape (S3b-i opens
+  aggregate call arguments), own/shared handles, public interfaces);
 - direct `.anlir` positives and Core negatives (cross-function pass,
   `call.closure` closure argument, callee return escape, callee unconsumed
   parameter, caller use-after-pass), interpreter vs LLVM native line-by-line
@@ -530,6 +531,26 @@ def test_positive_calls():
     (return (add r x))))
 ''', expected_ret=8)
 
+    check_positive_dual("aggregate_argument", r'''(anl 1
+  (module smoke.bmc_pos_agg_arg)
+  (type struct Holder
+    (field f (closure (regions r) (params) (ret u32) (effects)
+                      (captures (borrow-mut r u32)))))
+  (fn take (params (h Holder)) (ret u32) (effects alloc)
+    (let v (call.fn (get h f)))
+    (drop h)
+    (return v))
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (write x (add (deref x) (const u32 4)))
+              (return (deref x))))
+    (let h (make Holder (field f f)))
+    (let r (call take h))
+    (set x (const u32 10))
+    (return (add r x))))
+''', expected_ret=15)
+
 
 def test_positive_core():
     # Cross-function pass of a borrow-mut closure to a top-level Core function.
@@ -794,8 +815,8 @@ def test_negative_calls():
     (return y)))
 ''', "E_LOAN_CONFLICT", "ANL", "place conflicts with an active loan")
 
-    expect_reject("aggregate_argument_rejected", '''(anl 1
-  (module smoke.bmc_neg_agg_arg)
+    expect_reject("aggregate_argument_use_after_move", r'''(anl 1
+  (module smoke.bmc_neg_agg_arg_uam)
   (type struct Holder
     (field f (closure (regions r) (params) (ret u32) (effects)
                       (captures (borrow-mut r u32)))))
@@ -807,9 +828,21 @@ def test_negative_calls():
     (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
               (return (deref x))))
     (let h (make Holder (field f f)))
-    (return (call take h))))
-''', "E_UNSUPPORTED", "TYPE",
-       "passing borrow-mut closures across functions is not supported in this version")
+    (let r (call take h))
+    (drop h)
+    (return r)))
+''', "E_INIT_READ", "V1", "use of moved local")
+
+    expect_reject("aggregate_argument_callee_return_escape", r'''(anl 1
+  (module smoke.bmc_neg_agg_arg_esc)
+  (type struct Holder
+    (field f (closure (regions r) (params) (ret u32) (effects)
+                      (captures (borrow-mut r u32)))))
+  (fn take (params (h Holder)) (ret Holder) (effects alloc)
+    (return h))
+  (fn main (params) (ret u32) (effects abort) (abort)))
+''', "E_REGION_ESCAPE", "REGION",
+       "closure escapes captured region r")
 
     expect_reject("noncopy_deref_moveout", '''(anl 1
   (module smoke.bmc_neg_moveout)

@@ -509,6 +509,11 @@ static bool validator_reject_borrow_mut_container(anl_fn_val *fnv,
     return true;
   }
   if (type->kind == ANL_SEM_CLOSURE) return true;
+  if (type->kind == ANL_SEM_ARRAY ||
+      (type->kind == ANL_SEM_NAMED && type->named != NULL &&
+       type->named->kind != ANL_NAMED_OPAQUE)) {
+    return true;
+  }
   if (report) {
     val_fail(fnv->validator, operand, ANL_DIAG_UNSUPPORTED, "TYPE",
              message);
@@ -4071,10 +4076,9 @@ static bool transfer_move_cap_loans(anl_fn_val *fnv, anl_val_state *state,
     li = local_index_for_place(fnv, operand);
   }
   if (li == (size_t)-1 || state->local_caps == NULL) return true;
-  anl_cap_set *set = state->local_caps[li];
-  if (set == NULL) return true;
   const size_t local_count = type_loan_closure_count(
       fnv->validator->checker, fnv->locals[li].type, 0);
+  anl_cap_set *set = state->local_caps[li];
   if (local_count > op_count) {
     if (type_contains_borrow_mut_closure(fnv->validator->checker, op_type,
                                          0)) {
@@ -4087,10 +4091,11 @@ static bool transfer_move_cap_loans(anl_fn_val *fnv, anl_val_state *state,
       return false;
     }
     /* Preserve legacy shared-borrow projection behavior. */
+    if (set == NULL) return true;
     assign_temp_cap_set_state(fnv, state, rt, set);
     return true;
   }
-  if (local_count != op_count) return true;
+  if (local_count != op_count || set == NULL) return true;
   assign_temp_cap_set_state(fnv, state, rt, set);
   state->local_caps[li] = NULL;
   return true;

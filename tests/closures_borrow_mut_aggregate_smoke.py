@@ -15,7 +15,8 @@ Covers:
   exclusive capture while the aggregate is alive, double drop, use after
   move, struct/enum/array return escape, moving multiple captured closures,
   by-value/move capture of a closure-holding aggregate, aggregate call
-  arguments, match/slice result extraction and nested inner lift-body capture;
+  arguments (S3b-i now accepts direct local aggregate arguments), match/slice
+  result extraction and nested inner lift-body capture;
 - direct `.anlir` struct/array positives and Core negatives (aggregate source
   conflict, double drop, use after move, unconsumed aggregate, aggregate
   return escape, multi-closure extraction), interpreter vs LLVM native
@@ -676,6 +677,26 @@ def test_positive_aggregate():
     global POS
     POS += 1
 
+    check_positive_dual("aggregate_call_argument", r'''(anl 1
+  (module smoke.bma_pos_agg_arg)
+  (type struct Holder
+    (field f (closure (regions r) (params) (ret u32) (effects)
+                      (captures (borrow-mut r u32)))))
+  (fn take (params (h Holder)) (ret u32) (effects alloc)
+    (let v (call.fn (get h f)))
+    (drop h)
+    (return v))
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (write x (add (deref x) (const u32 4)))
+              (return (deref x))))
+    (let h (make Holder (field f f)))
+    (let r (call take h))
+    (set x (const u32 10))
+    (return (add r x))))
+''', expected_ret=15)
+
 
 def test_positive_core():
     check_positive_dual("core_agg_struct", r'''(anlir 1
@@ -902,8 +923,8 @@ def test_negative_aggregate():
 ''', "E_UNSUPPORTED", "TYPE",
        "nested closure captures of borrow-mut closures are not supported in this version")
 
-    expect_reject("aggregate_call_argument", r'''(anl 1
-  (module smoke.bma_neg_agg_arg)
+    expect_reject("aggregate_call_argument_use_after_move", r'''(anl 1
+  (module smoke.bma_neg_agg_arg_uam)
   (type struct Holder
     (field f (closure (regions r) (params) (ret u32) (effects)
                       (captures (borrow-mut r u32)))))
@@ -915,9 +936,21 @@ def test_negative_aggregate():
     (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
               (return (deref x))))
     (let h (make Holder (field f f)))
-    (return (call take h))))
-''', "E_UNSUPPORTED", "TYPE",
-       "passing borrow-mut closures across functions is not supported in this version")
+    (let r (call take h))
+    (drop h)
+    (return r)))
+''', "E_INIT_READ", "V1", "use of moved local")
+
+    expect_reject("aggregate_call_argument_callee_return_escape", r'''(anl 1
+  (module smoke.bma_neg_agg_arg_esc)
+  (type struct Holder
+    (field f (closure (regions r) (params) (ret u32) (effects)
+                      (captures (borrow-mut r u32)))))
+  (fn take (params (h Holder)) (ret Holder) (effects alloc)
+    (return h))
+  (fn main (params) (ret u32) (effects abort) (abort)))
+''', "E_REGION_ESCAPE", "REGION",
+       "closure escapes captured region r")
 
     expect_reject("match_result_closure", r'''(anl 1
   (module smoke.bma_neg_match_result)

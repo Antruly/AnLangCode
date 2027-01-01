@@ -42,6 +42,35 @@ conventional commit subjects.
   `docs/LANGUAGE_COMPLETION.md`, `BACKLOG_AUDIT.md`, `.claude/skills`
   and `CHANGELOG.md` are synced.
 
+- Borrow-mut closure aggregate arguments S3b-i slice
+  (`docs/CLOSURES.md`, `make closures-borrow-mut-agg-arg-test` /
+  `tests/closures_borrow_mut_agg_arg_smoke.py`, marker
+  `CLOSURES_BORROW_MUT_AGG_ARG_OK`): a direct local aggregate (struct field,
+  enum payload or fixed-size array element, including nested aggregates and
+  aggregates holding multiple `(borrow-mut NAME)` closures) can now be passed
+  by value as a `call` / `call.fn` / `call.closure` / static function value
+  (`fnref`/`call.indirect`) argument to a synchronous function. The caller's
+  transferred exclusive loans ride on the argument and end when the call
+  returns, the aggregate variable is moved (use-after-move is `E_INIT_READ`),
+  the caller source is protected by `E_LOAN_CONFLICT` while active and is
+  reusable afterwards; the callee consumes the parameter (explicit or scope
+  auto-drop), calls the contained closure via field `get`/match/index or
+  forwards the aggregate in a chain, and mixed Copy captures plus direct
+  closure + aggregate arguments work. `call.trait`/`call.dyn` aggregate
+  arguments, callee return/escaping aggregate (`E_REGION_ESCAPE`), unconsumed
+  parameter (`E_UNCONSUMED_VALUE`), source conflicts, by-value/shared-borrow
+  aggregate captures, single-closure extraction from multi-closure aggregates
+  (`E_UNSUPPORTED`) and public `.anh`/C ABI/trait/coro/generic closure
+  rejections remain stable. No runtime layout/ABI change, no new runtime
+  region/loan instructions or alias attributes; interpreter and LLVM backend
+  agree line-by-line, emit-llvm SHA-256 is deterministic and no-closure
+  IR/`.anh` bytes are stable. Old aggregate-call rejection cases in the
+  S3b-a/b/e/g gates are upgraded to dual-backend positives with true negative
+  replacements. `docs/CLOSURES.md`, `docs/ANL_FORMAT.md`, `docs/CORE_IR.md`,
+  `docs/VALIDATOR.md`, `docs/LLVM_BACKEND.md`, `docs/AI_TOOLING.md`,
+  `docs/LANGUAGE_COMPLETION.md`, Makefile, CI, `scripts/check_sync.py`,
+  `tests/docs_drift_smoke.py`, skills and this changelog are synced.
+
 - Handle payload borrow captures S3b-h slice
   (`docs/CLOSURES.md`, `make closures-borrow-mut-handle-test` /
   `tests/closures_borrow_mut_handle_smoke.py`, marker

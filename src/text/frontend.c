@@ -3832,11 +3832,21 @@ static size_t type_borrow_mut_closure_count(anl_ctx *ctx,
   return 0;
 }
 
+static bool type_is_borrow_mut_closure_carrier(anl_ctx *ctx,
+                                               const anl_sexpr *t) {
+  if (ctx == NULL || t == NULL) return false;
+  if (is_atom(t)) {
+    return find_type_decl(ctx, t) != NULL || find_enum_decl(ctx, t) != NULL;
+  }
+  return is_form(t, "array") && t->as.list.len == 3u;
+}
+
 static bool reject_nested_borrow_mut_call_arg(anl_ctx *ctx,
                                               const anl_sexpr *arg_type,
                                               const anl_sexpr *at) {
   if (!type_contains_borrow_mut_closure(ctx, arg_type, 0) ||
-      type_is_closure_expr(arg_type)) {
+      type_is_closure_expr(arg_type) ||
+      type_is_borrow_mut_closure_carrier(ctx, arg_type)) {
     return false;
   }
   (void)fail_code(ctx, at, ANL_DIAG_UNSUPPORTED, "TYPE",
@@ -12776,8 +12786,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
                        "cannot move out of owned closure capture; use set "
                        "or return a copied value");
     }
-    if (deref_owner != NULL && inner_bmut_count > 0u &&
-        deref_owner->borrowed_source_count > 0u) {
+    if (deref_owner != NULL && inner_bmut_count > 0u) {
       const size_t owner_bmut_count =
           type_borrow_mut_closure_count(g->ctx, deref_owner->type, 0);
       if (owner_bmut_count != inner_bmut_count) {
@@ -18007,7 +18016,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
         field_bmut_count > 0u
             ? type_borrow_mut_closure_count(g->ctx, var->type, 0)
             : 0u;
-    if (field_bmut_count > 0u && var->borrowed_source_count > 0u &&
+    if (field_bmut_count > 0u &&
         field_bmut_count != var_bmut_count) {
       return fail_code(g->ctx, expr, ANL_DIAG_UNSUPPORTED, "TYPE",
                        "moving a borrow-mut closure out of an aggregate "
