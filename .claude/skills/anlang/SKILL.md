@@ -49,7 +49,7 @@ anlangc anhi file.anl [out.anhi]     # machine-readable interface JSON
 anlangc anla create foo.anlo --anh foo.anh -o libfoo.anla  # deterministic native .anla archive
 anlangc anla list libfoo.anla [--json]      # verify metadata/checksums and list members
 anlangc anla extract libfoo.anla -o dir [--json]
-anlangc bindgen header.h --id example.lib --target x86_64-unknown-linux-gnu --c-abi sysv-amd64-v1 --runtime-name libfoo.so --link-name foo -o lib.anlbind  # restricted C header -> .anlbind (local quoted #include, multi-level pointers, fixed arrays incl. constant-expression lengths, aggregates, callbacks, external globals, enum constant expressions, object-like integer #define/#undef macros inside those constant expressions, and bounded integer conditional compilation)
+anlangc bindgen header.h --id example.lib --target x86_64-unknown-linux-gnu --c-abi sysv-amd64-v1 --runtime-name libfoo.so --link-name foo -o lib.anlbind  # restricted C header -> .anlbind (local quoted #include, multi-level pointers, fixed arrays incl. constant-expression lengths and bounded `sizeof(TYPE)` in constant expressions (not in `#if`/`#elif`), aggregates, callbacks, external globals, enum constant expressions, object-like integer #define/#undef macros inside those constant expressions, and bounded integer conditional compilation)
 anlangc --json check file.anl      # JSON diagnostics
 make test && make consistency-test && make llvm-own-region-test && make region-parity-test && make generics-syntax-test && make native-module-test && make mcp-test   # repo verification
 make pattern-match-test   # match expression syntax/semantics/parity gate

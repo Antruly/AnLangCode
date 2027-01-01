@@ -399,6 +399,10 @@ DOC_ASSERTIONS = [
             "unterminated conditional directive",
             "conditional directive nesting exceeds limit of 64",
             "unexpected token after conditional directive expression",
+            "sizeof(TYPE)",
+            "sizeof requires the baseline x86-64 SysV target",
+            "unsupported sizeof type form in bindgen",
+            "sizeof is not supported in bindgen constant expressions",
         ],
         "paths": [
             "tests/win_native_smoke.py",
@@ -408,6 +412,9 @@ DOC_ASSERTIONS = [
         "symbols": [
             ("src/main.c", 'strcmp(argv[i], "--shared") == 0'),
             ("src/main.c", "lib<stem>.so, or .dll for --target windows"),
+            ("src/ffi/bindgen.c", "sizeof requires the baseline x86-64 SysV target"),
+            ("src/ffi/bindgen.c", "unsupported sizeof type form in bindgen"),
+            ("src/ffi/bindgen.c", "sizeof is not supported"),
         ],
     },
     {

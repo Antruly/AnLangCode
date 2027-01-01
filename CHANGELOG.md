@@ -11,6 +11,42 @@ conventional commit subjects.
 
 ### Added
 
+- Support bounded `sizeof(TYPE)` in bindgen constant expressions
+  (`src/ffi/bindgen.c`, `tests/bindgen_smoke.py`, `make bindgen-test` /
+  `BINDGEN_OK`): `anlangc bindgen` now evaluates `sizeof ( TYPE )` in enum
+  member initializers, fixed array lengths, and object-like integer macro
+  bodies evaluated in those contexts when the baseline
+  `x86_64-unknown-linux-gnu`/`sysv-amd64-v1` target is active. Supported
+  type names are C scalar specifier combinations (`_Bool`, char/short/int/
+  long/long long signed/unsigned forms, `float`, `double`), built-in aliases
+  (`int32_t`/`uint64_t`/`size_t`/`ssize_t`/`ptrdiff_t`, etc.) and declared
+  typedefs (including array/pointer/complete aggregate/enum typedefs),
+  complete named `struct`/`union`/`enum` tags, arbitrary-depth pointers
+  (including `void *`, with base or post-`*` `const`/`volatile` accepted and
+  ignored, sized 8/8), and fixed/multidimensional arrays whose bounds reuse
+  the bounded constant evaluator (nested `sizeof` allowed). The result is an
+  unsigned 64-bit value integrated with the existing arithmetic, ternary, and
+  enum range checks. Unsupported forms are stable rejections: `sizeof` of
+  expressions or non-type parenthesized items, `sizeof(void)`, unknown or
+  incomplete/opaque tags and typedefs (even behind a pointer),
+  function/function-pointer types and pointer-to-array abstract declarators
+  (`unsupported sizeof type form in bindgen`), zero/negative array bounds,
+  size overflow, missing parentheses/brackets/`)`, `restrict`, `_Atomic`/
+  `_Complex`/`long double`, and non-baseline targets (`sizeof requires the
+  baseline x86-64 SysV target`). Conditional directives do not evaluate
+  `sizeof`: `#if`/`#elif` (and macro bodies expanded there) keep the existing
+  `E_UNSUPPORTED` `sizeof is not supported in bindgen constant expressions`
+  diagnostic. The main lexer is untouched and headers without `sizeof`
+  produce byte-identical `.anlbind` output. Tests convert the
+  `enum_sizeof_expr` and `macro_body_sizeof` negatives into positives and add
+  the full scalar/typedef/pointer/array/aggregate/enum/macro/expression
+  positive matrix, a real clang-compiled `sizeof` C library with
+  dynamic/static two-backend parity and layout checks, sizeof-free byte
+  stability, and the complete negative matrix; `docs/C_FFI.md` §2.1/§9,
+  `docs/ANLBIND_FORMAT.md` §3, `docs/AI_TOOLING.md`,
+  `docs/LANGUAGE_COMPLETION.md` (`abi`), `BACKLOG_AUDIT.md` (BA-004),
+  `.claude/skills` and `tests/docs_drift_smoke.py` are synchronized.
+
 - Support bounded conditional compilation in bindgen
   (`src/ffi/bindgen.c`, `tests/bindgen_smoke.py`, `make bindgen-test` /
   `BINDGEN_OK`): header preprocessing now tracks `#if`/`#ifdef`/`#ifndef`/

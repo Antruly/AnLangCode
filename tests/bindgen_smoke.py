@@ -3388,6 +3388,377 @@ def expect_conditionals():
     CHECK_COUNT += 1
 
 
+def expect_sizeof():
+    global CHECK_COUNT, NEG_COUNT
+    # Direct enumeration/macro-body positives replacing the former negatives.
+    simple = TMP / "sizeof_simple.h"
+    simple.write_text(
+        "#define M sizeof(int)\n"
+        "enum e { a = sizeof(int), b = M, c = sizeof(long) * 2 };\n"
+        "typedef int arr[sizeof(int) * 2 + 1];\n"
+        "struct s { arr data; };\n"
+        "int take(struct s v);\n")
+    ps = bindgen(simple, None, binding_id="example.sizsimple")
+    if ps.returncode != 0:
+        fail("bindgen sizeof enum/macro positive", ps)
+    stext = ps.stdout.decode()
+    for needle in ("(value a 4)", "(value b 4)", "(value c 16)",
+                   "(array c-int 9)",
+                   "(layout-check (size 36) (align 4) (offset data 0))"):
+        if needle not in stext:
+            fail(f"bindgen sizeof simple output missing {needle!r}",
+                 extra=stext)
+    CHECK_COUNT += 1
+
+    # Positive matrix: scalar categories, typedefs, pointers, arrays,
+    # complete aggregates/enums, expressions and layout consistency.
+    szdir = TMP / "sizeof_lib"
+    szdir.mkdir()
+    header = szdir / "szlib.h"
+    header.write_text('''#include <stdint.h>
+#include <stddef.h>
+#include <sys/types.h>
+
+typedef int32_t sz_i32;
+typedef int64_t sz_arr3[3];
+typedef struct sz_pair sz_pair_t;
+struct sz_pair { char tag; int32_t value; };
+union sz_union { char c; double d; };
+enum sz_enum { sz_enum_a = 1, sz_enum_b = 2 };
+enum sz_enum16 : unsigned short { sz_enum16_a = 1 };
+
+#define SZ_INT sizeof(int)
+#define SZ_STRUCT (sizeof(struct sz_pair) * 2 + sizeof(char))
+#define SZ_NESTED (SZ_STRUCT + sizeof(long))
+
+enum sz_values {
+  sv_bool = sizeof(_Bool),
+  sv_char = sizeof(char),
+  sv_schar = sizeof(signed char),
+  sv_uchar = sizeof(unsigned char),
+  sv_short = sizeof(short),
+  sv_ushort = sizeof(unsigned short),
+  sv_int = sizeof(int),
+  sv_signed = sizeof(signed),
+  sv_signed_int = sizeof(signed int),
+  sv_uint = sizeof(unsigned),
+  sv_uint_int = sizeof(unsigned int),
+  sv_long = sizeof(long),
+  sv_long_int = sizeof(long int),
+  sv_signed_long = sizeof(signed long),
+  sv_signed_long_int = sizeof(signed long int),
+  sv_ulong = sizeof(unsigned long),
+  sv_ulong_int = sizeof(unsigned long int),
+  sv_llong = sizeof(long long),
+  sv_llong_int = sizeof(long long int),
+  sv_signed_llong = sizeof(signed long long),
+  sv_signed_llong_int = sizeof(signed long long int),
+  sv_ullong = sizeof(unsigned long long),
+  sv_ullong_int = sizeof(unsigned long long int),
+  sv_float = sizeof(float),
+  sv_double = sizeof(double),
+  sv_i32 = sizeof(int32_t),
+  sv_u64 = sizeof(uint64_t),
+  sv_size = sizeof(size_t),
+  sv_ssize = sizeof(ssize_t),
+  sv_ptrdiff = sizeof(ptrdiff_t),
+  sv_user_td = sizeof(sz_i32),
+  sv_arr_td = sizeof(sz_arr3),
+  sv_ptr = sizeof(int *),
+  sv_const_ptr = sizeof(const int *),
+  sv_ptr_const = sizeof(int * const),
+  sv_pp = sizeof(int **),
+  sv_voidptr = sizeof(void *),
+  sv_struct = sizeof(struct sz_pair),
+  sv_struct_td = sizeof(sz_pair_t),
+  sv_union = sizeof(union sz_union),
+  sv_enum = sizeof(enum sz_enum),
+  sv_enum16 = sizeof(enum sz_enum16),
+  sv_arr = sizeof(int[3]),
+  sv_md = sizeof(int[2][3]),
+  sv_ptr_arr = sizeof(int *[3]),
+  sv_sz_pair_arr = sizeof(struct sz_pair[2]),
+  sv_expr = sizeof(int) * 2 + 1,
+  sv_sub = sizeof(struct sz_pair) - sizeof(char),
+  sv_tern = sizeof(char) < sizeof(double) ? sizeof(long) : 0,
+  sv_macro = SZ_INT,
+  sv_macro_expr = SZ_STRUCT,
+  sv_macro_nested = SZ_NESTED,
+  sv_nested = sizeof(int[sizeof(long)]),
+  sv_qual = sizeof(const volatile int)
+};
+
+typedef int sz_pair_arr[sizeof(struct sz_pair)];
+typedef int sz_bounds[sizeof(int) * 2 + 1];
+struct sz_nested {
+  sz_pair_t pair;
+  int grid[2][sizeof(long) / sizeof(int)];
+  char tail[sizeof(struct sz_pair) - sizeof(int)];
+};
+struct sz_tail_probe {
+  int data[sizeof(int) * 2 + 1];
+  char tail[sizeof(double)];
+};
+struct sz_arrays { sz_pair_arr pairs; sz_bounds bounds; };
+
+int32_t sz_layout_probe(void);
+int32_t sz_enum_checks(void);
+int32_t sz_nested_layout(void);
+int32_t sz_macro_value(void);
+int32_t sz_bounds_size(void);
+''')
+    src = szdir / "szlib.c"
+    src.write_text('''#include "szlib.h"
+#include <stddef.h>
+int32_t sz_layout_probe(void) {
+  if (sizeof(_Bool) != 1) return 101;
+  if (sizeof(char) != 1) return 102;
+  if (sizeof(short) != 2) return 103;
+  if (sizeof(int) != 4) return 104;
+  if (sizeof(long) != 8) return 105;
+  if (sizeof(long long) != 8) return 106;
+  if (sizeof(float) != 4) return 107;
+  if (sizeof(double) != 8) return 108;
+  if (sizeof(void *) != 8) return 109;
+  if (sizeof(struct sz_pair) != 8) return 110;
+  if (sizeof(union sz_union) != 8) return 111;
+  if (sizeof(enum sz_enum) != 4) return 112;
+  if (sizeof(enum sz_enum16) != 2) return 113;
+  if (sizeof(int[2][3]) != 24) return 114;
+  if (sizeof(int *[3]) != 24) return 115;
+  if (sizeof(sz_arr3) != 24) return 116;
+  if (sizeof(sz_i32) != 4) return 117;
+  if (sizeof(sz_pair_arr) != 32) return 118;
+  if (sizeof(sz_bounds) != 36) return 119;
+  return 0;
+}
+int32_t sz_enum_checks(void) {
+  if (sv_bool != sizeof(_Bool)) return 201;
+  if (sv_char != sizeof(char)) return 202;
+  if (sv_schar != sizeof(signed char)) return 203;
+  if (sv_uchar != sizeof(unsigned char)) return 204;
+  if (sv_short != sizeof(short)) return 205;
+  if (sv_ushort != sizeof(unsigned short)) return 206;
+  if (sv_int != sizeof(int)) return 207;
+  if (sv_signed != sizeof(signed)) return 208;
+  if (sv_signed_int != sizeof(signed int)) return 209;
+  if (sv_uint != sizeof(unsigned)) return 210;
+  if (sv_uint_int != sizeof(unsigned int)) return 211;
+  if (sv_long != sizeof(long)) return 212;
+  if (sv_long_int != sizeof(long int)) return 213;
+  if (sv_signed_long != sizeof(signed long)) return 214;
+  if (sv_signed_long_int != sizeof(signed long int)) return 215;
+  if (sv_ulong != sizeof(unsigned long)) return 216;
+  if (sv_ulong_int != sizeof(unsigned long int)) return 217;
+  if (sv_llong != sizeof(long long)) return 218;
+  if (sv_llong_int != sizeof(long long int)) return 219;
+  if (sv_signed_llong != sizeof(signed long long)) return 220;
+  if (sv_signed_llong_int != sizeof(signed long long int)) return 221;
+  if (sv_ullong != sizeof(unsigned long long)) return 222;
+  if (sv_ullong_int != sizeof(unsigned long long int)) return 223;
+  if (sv_float != sizeof(float)) return 224;
+  if (sv_double != sizeof(double)) return 225;
+  if (sv_i32 != sizeof(int32_t)) return 226;
+  if (sv_u64 != sizeof(uint64_t)) return 227;
+  if (sv_size != sizeof(size_t)) return 228;
+  if (sv_ssize != sizeof(ssize_t)) return 229;
+  if (sv_ptrdiff != sizeof(ptrdiff_t)) return 230;
+  if (sv_user_td != sizeof(sz_i32)) return 231;
+  if (sv_arr_td != sizeof(sz_arr3)) return 232;
+  if (sv_ptr != sizeof(int *)) return 233;
+  if (sv_const_ptr != sizeof(const int *)) return 234;
+  if (sv_ptr_const != sizeof(int * const)) return 235;
+  if (sv_pp != sizeof(int **)) return 236;
+  if (sv_voidptr != sizeof(void *)) return 237;
+  if (sv_struct != sizeof(struct sz_pair)) return 238;
+  if (sv_struct_td != sizeof(sz_pair_t)) return 239;
+  if (sv_union != sizeof(union sz_union)) return 240;
+  if (sv_enum != sizeof(enum sz_enum)) return 241;
+  if (sv_enum16 != sizeof(enum sz_enum16)) return 242;
+  if (sv_arr != sizeof(int[3])) return 243;
+  if (sv_md != sizeof(int[2][3])) return 244;
+  if (sv_ptr_arr != sizeof(int *[3])) return 245;
+  if (sv_sz_pair_arr != sizeof(struct sz_pair[2])) return 246;
+  if (sv_expr != sizeof(int) * 2 + 1) return 247;
+  if (sv_sub != sizeof(struct sz_pair) - sizeof(char)) return 248;
+  if (sv_tern != (sizeof(char) < sizeof(double) ? sizeof(long) : 0))
+    return 249;
+  if (sv_macro != SZ_INT) return 250;
+  if (sv_macro_expr != SZ_STRUCT) return 251;
+  if (sv_macro_nested != SZ_NESTED) return 252;
+  if (sv_nested != sizeof(int[sizeof(long)])) return 253;
+  if (sv_qual != sizeof(const volatile int)) return 254;
+  return 0;
+}
+int32_t sz_nested_layout(void) {
+  if (sizeof(struct sz_nested) != 28) return 301;
+  if (offsetof(struct sz_nested, pair) != 0) return 302;
+  if (offsetof(struct sz_nested, grid) != 8) return 303;
+  if (offsetof(struct sz_nested, tail) != 24) return 304;
+  if (sizeof(struct sz_tail_probe) != 44) return 305;
+  if (offsetof(struct sz_tail_probe, data) != 0) return 306;
+  if (offsetof(struct sz_tail_probe, tail) != 36) return 307;
+  if (sizeof(struct sz_arrays) != 68) return 308;
+  if (offsetof(struct sz_arrays, bounds) != 32) return 309;
+  return 0;
+}
+int32_t sz_macro_value(void) { return (int32_t)SZ_NESTED; }
+int32_t sz_bounds_size(void) { return (int32_t)sizeof(sz_bounds); }
+''')
+    lib = szdir / "libszlib.so"
+    cc = run([CLANG, "-shared", "-fPIC", "-std=c23", "-I", szdir, src,
+              "-o", lib])
+    if cc.returncode != 0:
+        fail("compile sizeof C library", cc)
+    obj = szdir / "szlib.o"
+    cc_obj = run([CLANG, "-c", "-O2", "-fPIC", "-std=c23", "-I", szdir,
+                  src, "-o", obj])
+    if cc_obj.returncode != 0:
+        fail("compile sizeof static C object", cc_obj)
+    static_lib = szdir / "libszlib.a"
+    ar = run([AR, "rcs", static_lib, obj])
+    if ar.returncode != 0:
+        fail("archive sizeof C library", ar)
+    binding = TMP / "szlib.anlbind"
+    pb = bindgen(header, binding, link_name="szlib", runtime_name=str(lib),
+                 binding_id="example.szlib")
+    if pb.returncode != 0:
+        fail("bindgen sizeof positive", pb)
+    text = binding.read_text()
+    expected = [
+        "(value sv_bool 1)", "(value sv_char 1)", "(value sv_schar 1)",
+        "(value sv_uchar 1)", "(value sv_short 2)",
+        "(value sv_ushort 2)", "(value sv_int 4)", "(value sv_signed 4)",
+        "(value sv_signed_int 4)", "(value sv_uint 4)",
+        "(value sv_uint_int 4)", "(value sv_long 8)",
+        "(value sv_long_int 8)", "(value sv_signed_long 8)",
+        "(value sv_signed_long_int 8)", "(value sv_ulong 8)",
+        "(value sv_ulong_int 8)", "(value sv_llong 8)",
+        "(value sv_llong_int 8)", "(value sv_signed_llong 8)",
+        "(value sv_signed_llong_int 8)", "(value sv_ullong 8)",
+        "(value sv_ullong_int 8)", "(value sv_float 4)",
+        "(value sv_double 8)", "(value sv_i32 4)", "(value sv_u64 8)",
+        "(value sv_size 8)", "(value sv_ssize 8)",
+        "(value sv_ptrdiff 8)", "(value sv_user_td 4)",
+        "(value sv_arr_td 24)", "(value sv_ptr 8)",
+        "(value sv_const_ptr 8)", "(value sv_ptr_const 8)",
+        "(value sv_pp 8)", "(value sv_voidptr 8)",
+        "(value sv_struct 8)", "(value sv_struct_td 8)",
+        "(value sv_union 8)", "(value sv_enum 4)",
+        "(value sv_enum16 2)", "(value sv_arr 12)", "(value sv_md 24)",
+        "(value sv_ptr_arr 24)", "(value sv_sz_pair_arr 16)",
+        "(value sv_expr 9)", "(value sv_sub 7)", "(value sv_tern 8)",
+        "(value sv_macro 4)", "(value sv_macro_expr 17)",
+        "(value sv_macro_nested 25)", "(value sv_nested 32)",
+        "(value sv_qual 4)",
+        "(field grid (array (array c-int 2) 2))",
+        "(field tail (array c-char 4))",
+        "(field pairs (array c-int 8))",
+        "(field bounds (array c-int 9))",
+        "(layout-check (size 8) (align 4) (offset tag 0) "
+        "(offset value 4))",
+        "(layout-check (size 28) (align 4) (offset pair 0) "
+        "(offset grid 8) (offset tail 24))",
+        "(layout-check (size 44) (align 4) (offset data 0) "
+        "(offset tail 36))",
+        "(layout-check (size 68) (align 4) (offset pairs 0) "
+        "(offset bounds 32))",
+    ]
+    for needle in expected:
+        if needle not in text:
+            fail(f"bindgen sizeof output missing {needle!r}", extra=text)
+    if ("(layout-check (size 8) (align 8) (offset c 0) "
+            "(offset d 0))") not in text:
+        fail("bindgen sizeof union layout missing", extra=text)
+    CHECK_COUNT += 1
+
+    app = TMP / "szlib_app.anl"
+    app.write_text('''(anl 1 (module szlib.app)
+  (fn main (params) (ret i32) (effects io alloc abort task)
+    (println (unsafe (call.extern example.szlib sz_layout_probe)))
+    (println (unsafe (call.extern example.szlib sz_enum_checks)))
+    (println (unsafe (call.extern example.szlib sz_nested_layout)))
+    (println (unsafe (call.extern example.szlib sz_macro_value)))
+    (println (unsafe (call.extern example.szlib sz_bounds_size)))
+    (return (const i32 0))))
+''')
+    expected_out = b"0\n0\n0\n25\n36\n"
+    chk = run([ANLANG, "ffi-check", ABI, binding, app])
+    if chk.returncode != 0 or b"ffi check ok:" not in chk.stdout:
+        fail("ffi-check generated sizeof binding", chk)
+    ir = run([ANLANG, "ffi-run", ABI, binding, app])
+    if ir.returncode != 0 or ir.stderr or ir.stdout != expected_out + b"0\n":
+        fail("ffi-run generated sizeof binding mismatch",
+             extra=f"stdout={ir.stdout!r}", proc=ir)
+    ll = TMP / "szlib_app.ll"
+    em = run([ANLANG, "ffi-emit-llvm", ABI, binding, app, ll])
+    if em.returncode != 0 or em.stderr or not ll.exists():
+        fail("ffi-emit-llvm generated sizeof binding", em)
+    exe = TMP / "szlib_app.bin"
+    cc2 = run([CLANG, "-O2", ll, "-o", exe, f"-L{szdir}", "-lszlib",
+               f"-Wl,-rpath,{szdir}", "-lm", "-ldl"])
+    if cc2.returncode != 0 or cc2.stderr:
+        fail("clang link generated sizeof binding IR", cc2)
+    rn = subprocess.run([str(exe)], cwd=str(ROOT), env=clean_env(),
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        timeout=60)
+    if rn.returncode != 0 or rn.stderr or rn.stdout != expected_out:
+        fail("native generated sizeof binding mismatch",
+             extra=f"stdout={rn.stdout!r} expected={expected_out!r}")
+    static_exe = TMP / "szlib_app_static.bin"
+    cc_s = run([CLANG, "-O2", ll, static_lib, "-o", static_exe, "-lm",
+                "-ldl"])
+    if cc_s.returncode != 0 or cc_s.stderr:
+        fail("clang static link generated sizeof binding IR", cc_s)
+    rns = subprocess.run([str(static_exe)], cwd=str(ROOT), env=clean_env(),
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         timeout=60)
+    if rns.returncode != 0 or rns.stderr or rns.stdout != expected_out:
+        fail("native static generated sizeof binding mismatch",
+             extra=f"stdout={rns.stdout!r} expected={expected_out!r}")
+    CHECK_COUNT += 1
+
+    # Headers without sizeof stay byte-identical to their literal-evaluated
+    # form (the main lexer and emitter are untouched).
+    plain_h = TMP / "sizeof_free_plain.h"
+    plain_h.write_text(
+        "#define FREE_ARR 4\n"
+        "enum free_vals { free_a = 1 << 2, free_b = free_a + 1 };\n"
+        "typedef int free_arr[free_b - 1];\n"
+        "struct free_s { int data[free_b]; char tail[free_a]; };\n"
+        "int take_free(struct free_s s, free_arr a);\n")
+    literal_h = TMP / "sizeof_free_literal.h"
+    literal_h.write_text(
+        "enum free_vals { free_a = 4, free_b = 5 };\n"
+        "typedef int free_arr[4];\n"
+        "struct free_s { int data[5]; char tail[4]; };\n"
+        "int take_free(struct free_s s, free_arr a);\n")
+    pb1 = bindgen(plain_h, None, binding_id="example.free")
+    pb2 = bindgen(literal_h, None, binding_id="example.free")
+    if pb1.returncode != 0 or pb2.returncode != 0:
+        fail("bindgen sizeof-free stability positive",
+             pb1 if pb1.returncode else pb2)
+    if pb1.stdout != pb2.stdout:
+        fail("sizeof-free header output changed vs literal header",
+             extra=pb1.stdout.decode())
+    CHECK_COUNT += 1
+
+    # Non-baseline targets reject sizeof with a stable diagnostic.
+    nonbase_h = TMP / "sizeof_nonbase.h"
+    nonbase_h.write_text("typedef int arr[sizeof(long)];\nint f(int x);\n")
+    nonbase_out = TMP / "sizeof_nonbase.anlbind"
+    pnb = bindgen(nonbase_h, nonbase_out, target="aarch64-unknown-linux-gnu")
+    if pnb.returncode != 1:
+        fail("bindgen sizeof non-baseline: expected exit 1", pnb)
+    err = pnb.stderr.decode("utf-8", "replace")
+    if ("E_UNSUPPORTED" not in err or
+            "sizeof requires the baseline x86-64 SysV target" not in err):
+        fail("bindgen sizeof non-baseline: missing diagnostic", pnb)
+    if nonbase_out.exists():
+        fail("bindgen sizeof non-baseline: wrote output on rejection")
+    NEG_COUNT += 1
+
+
 def expect_rejections():
     global NEG_COUNT
     cases = [
@@ -3511,12 +3882,98 @@ def expect_rejections():
         ("enum_self_reference",
          "enum e { a = a + 1 };",
          "E_TYPE_INVALID", "unknown enum constant"),
-        ("enum_sizeof_expr",
-         "enum e { a = sizeof(int) };",
-         "E_UNSUPPORTED", "sizeof is not supported"),
         ("enum_cast_keyword",
          "enum e { a = (int)3 };",
          "E_UNSUPPORTED", "casts are not supported"),
+        ("sizeof_void",
+         "enum e { a = sizeof(void) };",
+         "E_TYPE_INVALID", "invalid application of sizeof to void type"),
+        ("sizeof_incomplete_struct",
+         "struct missing; enum e { a = sizeof(struct missing) };",
+         "E_UNSUPPORTED", "incomplete struct 'missing' cannot be used with sizeof"),
+        ("sizeof_typedef_incomplete",
+         "struct missing; typedef struct missing missing_t; "
+         "enum e { a = sizeof(missing_t) };",
+         "E_UNSUPPORTED", "incomplete struct 'missing' cannot be used with sizeof"),
+        ("sizeof_unknown_struct",
+         "enum e { a = sizeof(struct ghost) };",
+         "E_TYPE_INVALID", "unknown struct 'ghost' in sizeof"),
+        ("sizeof_unknown_union",
+         "enum e { a = sizeof(union ghost) };",
+         "E_TYPE_INVALID", "unknown union 'ghost' in sizeof"),
+        ("sizeof_unknown_enum",
+         "enum e { a = sizeof(enum ghost) };",
+         "E_TYPE_INVALID", "unknown enum 'ghost' in sizeof"),
+        ("sizeof_unknown_type",
+         "enum e { a = sizeof(unknown_t) };",
+         "E_UNSUPPORTED", "sizeof of expressions is not supported"),
+        ("sizeof_expr_ident",
+         "enum e { x = 1, a = sizeof(x) };",
+         "E_UNSUPPORTED", "sizeof of expressions is not supported"),
+        ("sizeof_expr_number",
+         "enum e { a = sizeof(1) };",
+         "E_UNSUPPORTED", "sizeof of expressions is not supported"),
+        ("sizeof_expr_arith",
+         "enum e { a = sizeof(1 + 2) };",
+         "E_UNSUPPORTED", "sizeof of expressions is not supported"),
+        ("sizeof_expr_enum_constant",
+         "enum f { x = 1 }; enum e { a = sizeof(x) };",
+         "E_UNSUPPORTED", "sizeof of expressions is not supported"),
+        ("sizeof_function_type",
+         "enum e { a = sizeof(int(void)) };",
+         "E_UNSUPPORTED", "unsupported sizeof type form"),
+        ("sizeof_function_pointer",
+         "enum e { a = sizeof(int (*)(void)) };",
+         "E_UNSUPPORTED", "unsupported sizeof type form"),
+        ("sizeof_pointer_to_array",
+         "enum e { a = sizeof(int (*)[3]) };",
+         "E_UNSUPPORTED", "unsupported sizeof type form"),
+        ("sizeof_typedef_function_pointer",
+         "typedef int (*cb_t)(int); enum e { a = sizeof(cb_t) };",
+         "E_UNSUPPORTED", "unsupported sizeof type form"),
+        ("sizeof_zero_array",
+         "enum e { a = sizeof(int[0]) };",
+         "E_UNSUPPORTED", "zero-length array types"),
+        ("sizeof_negative_array",
+         "enum e { a = sizeof(int[-1]) };",
+         "E_UNSUPPORTED", "positive integer constant"),
+        ("sizeof_incomplete_array",
+         "enum e { a = sizeof(int[]) };",
+         "E_UNSUPPORTED", "incomplete array type"),
+        ("sizeof_size_overflow",
+         "enum e { a = sizeof(int[4611686018427387904]"
+         "[4611686018427387904]) };",
+         "E_TYPE_INVALID", "sizeof type size overflows"),
+        ("sizeof_empty",
+         "enum e { a = sizeof() };",
+         "FORMAT", "expected type name inside sizeof"),
+        ("sizeof_missing_close_paren",
+         "enum e { a = sizeof(int };",
+         "FORMAT", "expected ')' after sizeof type name"),
+        ("sizeof_no_parens",
+         "enum e { a = sizeof int };",
+         "E_UNSUPPORTED", "requires a parenthesized type name"),
+        ("sizeof_no_parens_ident",
+         "enum e { x = 1, a = sizeof x };",
+         "E_UNSUPPORTED", "requires a parenthesized type name"),
+        ("sizeof_trailing_operator",
+         "enum e { a = sizeof(int) + };",
+         "FORMAT", "expected integer constant expression"),
+        ("sizeof_restrict_qualifier",
+         "enum e { a = sizeof(restrict int) };",
+         "E_UNSUPPORTED", "qualifier 'restrict' is not supported"),
+        ("sizeof_pointer_restrict_qualifier",
+         "enum e { a = sizeof(int *restrict) };",
+         "E_UNSUPPORTED", "pointer qualifier 'restrict' is not supported"),
+        ("sizeof_long_double",
+         "enum e { a = sizeof(long double) };",
+         "E_UNSUPPORTED", "long double is not supported"),
+        ("sizeof_invalid_scalar_combo",
+         "enum e { a = sizeof(int char) };",
+         "E_TYPE_INVALID", "invalid C type specifier combination"),
+        ("cond_elif_sizeof",
+         "#if 0\n#elif sizeof(int) == 4\n#endif\nint f(void);",
+         "E_UNSUPPORTED", "sizeof is not supported"),
         ("enum_cast_typedef",
          "typedef int t; enum e { a = (t)3 };",
          "E_UNSUPPORTED", "casts are not supported"),
@@ -3764,9 +4221,6 @@ def expect_rejections():
         ("macro_undef_trailing_tokens",
          "#define X 1\n#undef X extra\nenum e { a = X };",
          "FORMAT", "malformed #undef directive: unexpected tokens"),
-        ("macro_body_sizeof",
-         "#define M sizeof(int)\nenum e { a = M };",
-         "E_UNSUPPORTED", "sizeof is not supported"),
         ("macro_body_cast",
          "#define M (int)3\nenum e { a = M };",
          "E_UNSUPPORTED", "casts are not supported"),
@@ -4042,6 +4496,7 @@ try:
     expect_local_includes()
     expect_constant_expressions()
     expect_integer_macros()
+    expect_sizeof()
     expect_conditionals()
     expect_rejections()
 finally:
