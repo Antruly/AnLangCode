@@ -4349,6 +4349,19 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
         if (!place_ptr_ex(f, place, &cty, &src_ptr, &src_align)) return false;
         (void)src_align;
         val = src_ptr;
+        /* S3b-h: a handle local holds a pointer to its payload cell; borrow
+         * the payload (not the handle slot) so the capture slot type is T
+         * and reads/writes through the lift's (ref-mut r T) hit the payload. */
+        if (is_atom(place) && cty != NULL && is_list(cty) &&
+            cty->as.list.len == 2u && is_atom(cty->as.list.items[0]) &&
+            (atom_eq(cty->as.list.items[0], "own") ||
+             atom_eq(cty->as.list.items[0], "shared"))) {
+          char *cell = new_val(f);
+          if (cell == NULL) return false;
+          em(f, "  %s = load ptr, ptr %s", cell, src_ptr);
+          val = cell;
+          cty = cty->as.list.items[1];
+        }
       } else {
         char *vty = NULL;
         if (!resolve_operand(f, place, &vty, &val, &cty)) return false;

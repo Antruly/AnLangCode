@@ -702,7 +702,17 @@ def build_source_cases():
     (drop f)
     (return (const u32 0)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', code="E_UNSUPPORTED")
+''', expect="accept")
+    add("own_borrow_mut_handle_move_conflict", '''(anl 1
+  (module fuzz.cs_own_move)
+  (fn use (params (h (own u32))) (ret u32) (effects alloc)
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut h))
+              (return (const u32 0))))
+    (let h2 h)
+    (drop f)
+    (return (const u32 0)))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+''', code="E_LOAN_CONFLICT")
     add("shared_borrow_mut_capture", '''(anl 1
   (module fuzz.cs_shared)
   (fn use (params (h (shared u32))) (ret u32) (effects alloc)

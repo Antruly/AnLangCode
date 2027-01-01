@@ -6050,8 +6050,18 @@ static bool lower_closure_expr(anl_fn_gen *g, const anl_sexpr *expr,
                          "closure captures of borrowed references are not "
                          "supported in this version");
       }
+      /* S3b-h: borrowing an `(own T)`/`(shared T)` handle captures the
+       * handle's payload `T`, not the handle wrapper itself. */
+      const bool handle_loan_capture =
+          is_loan_cap && !nested_borrow_mut && is_list(var->type) &&
+          var->type->as.list.len == 2u &&
+          is_atom(var->type->as.list.items[0]) &&
+          (atom_is(var->type->as.list.items[0], "own") ||
+           atom_is(var->type->as.list.items[0], "shared"));
       const anl_sexpr *capture_type =
-          nested_borrow_mut ? var->type->as.list.items[2] : var->type;
+          handle_loan_capture ? var->type->as.list.items[1]
+          : nested_borrow_mut ? var->type->as.list.items[2]
+                              : var->type;
       const bool capture_closure_value =
           is_list(capture_type) && type_is_closure_expr(capture_type);
       /* S3b-g: a non-lift outer closure may move-capture a direct local
@@ -6100,19 +6110,10 @@ static bool lower_closure_expr(anl_fn_gen *g, const anl_sexpr *expr,
                          "use of moved local");
       }
       if (is_loan_cap) {
-        if (!nested_borrow_mut && is_list(var->type) &&
-            var->type->as.list.len >= 2u &&
-            is_atom(var->type->as.list.items[0]) &&
-            (atom_is(var->type->as.list.items[0], "own") ||
-             atom_is(var->type->as.list.items[0], "shared"))) {
-          if (is_borrow_mut_cap &&
-              atom_is(var->type->as.list.items[0], "shared")) {
-            return fail_code(ctx, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
-                             "cannot mutably borrow shared handle");
-          }
-          return fail_code(ctx, cap, ANL_DIAG_UNSUPPORTED, "TYPE",
-                           "closure borrow captures of own/shared handles are "
-                           "not supported in this version");
+        if (handle_loan_capture && is_borrow_mut_cap &&
+            atom_is(var->type->as.list.items[0], "shared")) {
+          return fail_code(ctx, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
+                           "cannot mutably borrow shared handle");
         }
         char rbuf[32];
         snprintf(rbuf, sizeof(rbuf), "r%zu", borrow_region_counter++);

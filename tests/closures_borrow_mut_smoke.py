@@ -21,9 +21,12 @@ Covers:
   capture-as-value misuse, source
   read/write/move/drop/shared-reborrow/loan conflicts while the exclusive
   capture loan is live, return/callee escape, caller use-after-pass and callee
-  consume/drop misuse, own/shared handle rejection, public `.anh`/`anhi`, C
+  consume/drop misuse, `(borrow-mut h)` on `(shared T)` handles and handle
+  consumption while a payload loan is live, public `.anh`/`anhi`, C
   ABI/`export c`, generic/trait/coroutine/FFI boundaries and malformed/
-  duplicate Core forms;
+  duplicate Core forms; S3b-h adds `(borrow-mut h)` captures of `(own T)`
+  payloads (lift `(ref-mut r0 T)` bindings, payload writes, exclusive source
+  loan conflicts and release after drop/consume);
 - direct `.anlir` positives and Core negatives (`capture.set` on borrow-mut,
   source conflicts, aggregate source/double-drop/use-after-move/return escape
   and multi-closure extraction, nested capture, return escape, use-after-pass,
@@ -978,6 +981,102 @@ def test_positive_core():
     POS += 1
 
 
+def test_positive_handle_borrow_mut():
+    global POS
+    # S3b-h: `.anl` `(borrow-mut h)` on an `(own T)` handle lowers to a
+    # `(ref-mut r0 T)` payload binding with no runtime region/loan op.
+    src_anl = '''(anl 1
+  (module smoke.bmpos_handle_anl)
+  (type struct S (field x u32) (field y u32))
+  (fn use (params (h (own S))) (ret u32) (effects alloc)
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut h))
+              (write h (make S (field x (add (get h x) (const u32 1)))
+                               (field y (get h y))))
+              (return (get h x))))
+    (let r (call.fn f))
+    (drop f)
+    (return r))
+  (fn main (params) (ret u32) (effects alloc)
+    (return (const u32 0))))
+'''
+    p = write_case("pos_handle_bm_anl", "main.anl", src_anl)
+    rc = run([ANLANG, "check", p])
+    if rc.returncode != 0 or b"check ok:" not in rc.stdout or rc.stderr:
+        fail("handle_borrow_mut_anl: check failed", rc.stdout, rc.stderr)
+    low = run([ANLANG, "lower", p])
+    if low.returncode != 0 or low.stderr:
+        fail("handle_borrow_mut_anl: lower failed", low.stderr)
+    ltext = low.stdout.decode("utf-8", "replace")
+    for needle in ("(capture.env (borrow-mut r0 $h))",
+                   "(captures (borrow-mut r0 S))",
+                   "(capture-env (borrow-mut r0 S))",
+                   "(store (deref %0) %1)"):
+        if needle not in ltext:
+            fail("handle_borrow_mut_anl: lowered metadata missing", needle,
+                 ltext)
+    for token in ("region.open", "region.close", "borrow.shared",
+                  "borrow.mut", "loan.end"):
+        if token in ltext:
+            fail("handle_borrow_mut_anl: runtime region/loan op", token)
+    ll = run([ANLANG, "emit-llvm", p])
+    if ll.returncode != 0 or ll.stderr or not ll.stdout:
+        fail("handle_borrow_mut_anl: emit-llvm failed", ll.stderr)
+    POS += 1
+
+    # Core dual-backend positive: mutable payload writes, repeated calls,
+    # own.take reuse after closure drop.
+    check_positive_dual("handle_borrow_mut_core", '''(anlir 1
+  (module smoke.bmpos_handle_core)
+  (functions
+    (fn use_own
+      (params (h (own u32)))
+      (ret u32) (effects alloc)
+      (locals (f (closure (regions r0) (params) (ret u32) (effects) (captures (borrow-mut r0 u32)))) (r u32))
+      (blocks
+        (block @entry
+          (let %0 (capture.env (borrow-mut r0 $h)))
+          (let %1 (closure.make %0 anl_closure_smoke_2ebmpos_5fhandle_5fcore__0))
+          (store $f %1)
+          (let %2 (call.closure $f))
+          (let %3 (call.closure $f))
+          (store $r %3)
+          (closure.drop $f)
+          (let %4 (move $h))
+          (let %5 (own.take %4))
+          (let %6 (copy $r))
+          (let %7 (arith wrap add u32 %5 %6))
+          (return %7)
+        )
+      ))
+    (fn main
+      (params) (ret u32) (effects alloc)
+      (blocks
+        (block @entry
+          (let %0 (const u32 2))
+          (let %1 (own.new %0))
+          (let %2 (call use_own %1))
+          (return %2)
+        )
+      ))
+    (fn anl_closure_smoke_2ebmpos_5fhandle_5fcore__0
+      (regions r0)
+      (params (closure_env (capture-env (borrow-mut r0 u32))))
+      (ret u32) (effects)
+      (blocks
+        (block @entry
+          (let %0 (capture.get $closure_env 0))
+          (let %1 (copy (deref %0)))
+          (let %2 (const u32 5))
+          (let %3 (arith wrap add u32 %1 %2))
+          (store (deref %0) %3)
+          (let %4 (copy (deref %0)))
+          (return %4)
+        )
+      ))
+  ))
+''', expected_ret=24, filename="main.anlir")
+
+
 def test_negative_borrow_mut():
     global NEG, CMD_COUNT
     common_ret = "E_UNSUPPORTED"
@@ -1497,17 +1596,51 @@ def test_negative_borrow_mut():
 ''', "E_TYPE_INVALID", "ANL",
        "cannot mutate shared borrow capture x")
 
-    expect_reject("own_handle_capture", '''(anl 1
-  (module smoke.bmneg_own)
+    expect_reject("own_handle_move_conflict", '''(anl 1
+  (module smoke.bmneg_own_move)
   (fn use (params (h (own u32))) (ret u32) (effects alloc)
     (let f (closure (params) (ret u32) (effects) (captures (borrow-mut h))
               (return (const u32 0))))
+    (let h2 h)
     (drop f)
     (return (const u32 0)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_UNSUPPORTED", "TYPE",
-       "closure borrow captures of own/shared handles are not supported in "
-       "this version")
+''', "E_LOAN_CONFLICT", "ANL",
+       "place conflicts with an active loan")
+
+    expect_reject("own_handle_take_conflict", '''(anlir 1
+  (module smoke.bmneg_own_take)
+  (functions
+    (fn main
+      (params) (ret u32) (effects alloc)
+      (blocks
+        (block @entry
+          (let %0 (const u32 7))
+          (let %1 (own.new %0))
+          (let %2 (capture.env (borrow-mut r0 (deref %1))))
+          (let %3 (closure.make %2 anl_closure_smoke_2ebmneg_5fown_5ftake__0))
+          (let %4 (own.take %1))
+          (closure.drop %3)
+          (return %4)
+        )
+      ))
+    (fn anl_closure_smoke_2ebmneg_5fown_5ftake__0
+      (regions r0)
+      (params (closure_env (capture-env (borrow-mut r0 u32))))
+      (ret u32) (effects)
+      (blocks
+        (block @entry
+          (let %0 (capture.get $closure_env 0))
+          (let %1 (const u32 9))
+          (store (deref %0) %1)
+          (let %2 (copy (deref %0)))
+          (return %2)
+        )
+      ))
+  ))
+''', "E_LOAN_CONFLICT", "V5",
+       "handle cannot be consumed while its payload is borrowed",
+       filename="main.anlir", core=True)
 
     expect_reject("shared_handle_capture", '''(anl 1
   (module smoke.bmneg_shared_handle)
@@ -2012,6 +2145,7 @@ def test_no_closure_stability():
 def main():
     test_positive_borrow_mut()
     test_positive_core()
+    test_positive_handle_borrow_mut()
     test_negative_borrow_mut()
     test_no_closure_stability()
     print(f"closures borrow mut smoke ok ({POS} positives, {NEG} negatives, "

@@ -11,6 +11,33 @@ conventional commit subjects.
 
 ### Added
 
+- Handle payload borrow captures S3b-h slice
+  (`docs/CLOSURES.md`, `make closures-borrow-mut-handle-test` /
+  `tests/closures_borrow_mut_handle_smoke.py`, marker
+  `CLOSURES_BORROW_MUT_HANDLE_OK`): `(borrow NAME)` and `(borrow-mut NAME)`
+  closure captures now accept `(own T)` handle locals/value-parameters,
+  producing `(ref r0 T)` / `(ref-mut r0 T)` lift bindings over the handle's
+  payload `T`; `(shared T)` accepts `(borrow NAME)` -> `(ref r0 T)` while
+  `(borrow-mut NAME)` stays `E_TYPE_INVALID [TYPE] cannot mutably borrow
+  shared handle`. Capture environment and closure types use the payload `T`
+  rather than `(own T)`/`(shared T)`; frontend/check/eval/LLVM borrow the
+  handle's payload cell (`load ptr` from the handle local slot in LLVM), with
+  no runtime region/loan instructions, no new alias attributes and no
+  IR/ABI format change. While the closure is alive, `own.take`, `own.drop`,
+  `shared.drop`, moving the handle and conflicting captures/borrows report
+  `E_LOAN_CONFLICT`; dropping or synchronously consuming the closure ends the
+  loan exactly once and makes the handle reusable. Standard closure rules
+  (read-only shared borrow captures, `E_REGION_ESCAPE`, `E_INIT_READ`,
+  `E_UNCONSUMED_VALUE`, `E_EFFECT_MISMATCH`, public `.anh`/C ABI/trait/coro/
+  generic rejections) remain unchanged. The new gate covers interpreter/LLVM
+  line-by-line parity, Core `.anlir` positives/negatives, import rewriting,
+  deterministic emit-llvm SHA-256 and no-closure IR/`.anh` byte stability;
+  the S3a/S3b-a gates convert their old handle-borrow rejection negatives
+  into dual-backend positives and add true rejection replacements, and the
+  fuzz corpus gains a positive handle-borrow control plus a loan-conflict
+  negative. `docs/AI_TOOLING.md`, `docs/LANGUAGE_COMPLETION.md`, Makefile,
+  CI, `scripts/check_sync.py`, skills and this changelog are synced.
+
 - Outer closure move capture of mutable-borrow closure aggregates S3b-g slice
   (`docs/CLOSURES.md`, `make closures-borrow-mut-outer-agg-test` /
   `tests/closures_borrow_mut_outer_agg_smoke.py`, marker

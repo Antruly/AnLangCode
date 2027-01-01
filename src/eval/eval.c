@@ -6977,12 +6977,22 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
                   "cannot resolve closure capture type");
           return NULL;
         }
+        /* S3b-h: borrowing a handle local borrows its payload cell, so the
+         * capture slot type is the payload `T` and the reference points at
+         * the handle's payload rather than the handle slot. */
+        anl_eval_value **ref_place = slot;
+        if ((capture_types[i]->kind == ANL_SEM_OWN ||
+             capture_types[i]->kind == ANL_SEM_SHARED) &&
+            (*slot)->as.place != NULL) {
+          ref_place = (*slot)->as.place;
+          capture_types[i] = capture_types[i]->inner;
+        }
         anl_sem_type *ref_type = rt_type_region_ref(
             ev, is_borrow_mut ? ANL_SEM_REF_MUT : ANL_SEM_REF, region,
             capture_types[i]);
         anl_eval_value *ref = val_new(ev, ref_type);
         if (ref == NULL) return NULL;
-        ref->as.place = slot;
+        ref->as.place = ref_place;
         capture_values[i] = ref;
         capture_kinds[i] = is_borrow_mut ? ANL_CAPTURE_BORROW_MUT
                                          : ANL_CAPTURE_BORROW;

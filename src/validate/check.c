@@ -6367,10 +6367,30 @@ static bool check_capture_env_op(anl_fn_ctx *fc, const anl_sexpr *form,
       return chk_fail(chk, place, ANL_DIAG_TYPE_INVALID, "TYPE",
                       "closure copy capture requires a Copy type");
     }
-    if (is_borrow_mut && place_type != NULL &&
-        place_type->kind == ANL_SEM_SHARED) {
-      return chk_fail(chk, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
-                      "cannot mutably borrow shared handle");
+    const anl_sem_type *capture_type = place_type;
+    /* S3b-h: `(borrow r $h)` / `(borrow-mut r $h)` on a handle local borrows
+     * the handle's payload `T`, so the capture environment slot carries `T`
+     * rather than `(own T)` / `(shared T)`. */
+    if ((is_borrow || is_borrow_mut) && place_type != NULL &&
+        (place_type->kind == ANL_SEM_OWN ||
+         place_type->kind == ANL_SEM_SHARED)) {
+      if (is_borrow_mut && place_type->kind == ANL_SEM_SHARED) {
+        return chk_fail(chk, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
+                        "cannot mutably borrow shared handle");
+      }
+      capture_type = place_type->inner;
+    }
+    if (is_borrow_mut && is_list(place) && place->as.list.len == 2u &&
+        atom_is(place->as.list.items[0], "deref") &&
+        is_temp_atom(place->as.list.items[1])) {
+      anl_sem_type *handle_type = NULL;
+      if (!lookup_temp(fc, place->as.list.items[1], &handle_type)) {
+        return false;
+      }
+      if (handle_type != NULL && handle_type->kind == ANL_SEM_SHARED) {
+        return chk_fail(chk, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
+                        "cannot mutably borrow shared handle");
+      }
     }
     if (is_borrow_mut &&
         !check_place_writable(fc, place, place, false)) {
@@ -6383,7 +6403,7 @@ static bool check_capture_env_op(anl_fn_ctx *fc, const anl_sexpr *form,
     } else {
       captures[i].kind = is_move ? ANL_CAPTURE_MOVE : ANL_CAPTURE_COPY;
     }
-    captures[i].type = place_type;
+    captures[i].type = (anl_sem_type *)capture_type;
   }
   anl_sem_type *env = type_capture_env(chk, captures, count);
   if (env == NULL) return false;
