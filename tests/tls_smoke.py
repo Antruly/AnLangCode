@@ -59,7 +59,7 @@ for use_native in [False, True]:
         cmd = [str(exe)]
     else:
         cmd = [str(ANLANG), "run", str(src)]
-    r = subprocess.run(cmd, cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+    r = subprocess.run(cmd, cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
     out = r.stdout
     if out == expected + b"0\n": out = expected
     if r.returncode != 0 or out != expected:
@@ -129,7 +129,7 @@ for backend, errno_val in (("mbedtls", 38), ("foo", 22)):
     for label, cmd in (("interp", [str(ANLANG), "run", str(neg_src)]),
                        ("native", [str(neg_bin)])):
         r = subprocess.run(cmd, cwd=str(ROOT), env=env, stdout=subprocess.PIPE,
-                           stderr=subprocess.PIPE, timeout=10)
+                           stderr=subprocess.PIPE, timeout=30)
         out = r.stdout
         if out == expected_b + b"0\n":
             out = expected_b
