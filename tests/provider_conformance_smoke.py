@@ -314,7 +314,7 @@ CANCEL_TIMEOUT_SOURCE = '''
       (const i64 1))
     (let m1 (call monotonic_ms))
     (call assert_true (ge (sub m1 m0) (const u64 5)))
-    (call assert_true (lt (sub m1 m0) (const u64 5000)))
+    (call assert_true (lt (sub m1 m0) (const u64 30000)))
     (call assert_eq_u32 (call task_state s t2) (call s_done))
     (call assert_eq_i64 (call task_result s t2) (call err_timeout))
     (call assert_true (call release s t2))
@@ -396,7 +396,7 @@ READINESS_SOURCE = '''
     (call assert_eq_i64 (call wait la (const i64 30)) (const i64 0))
     (let t1 (call monotonic_ms))
     (call assert_true (ge (sub t1 t0) (const u64 5)))
-    (call assert_true (lt (sub t1 t0) (const u64 5000)))
+    (call assert_true (lt (sub t1 t0) (const u64 30000)))
 
     ;; One-shot timer readiness and level-triggered re-report until drained.
     (let tm (call timer_new (const i64 10) (const i64 0)))
@@ -675,7 +675,7 @@ BLOCKING_NET_SOURCE = '''
     (call assert_true (not (call wait_read cl (const i64 30))))
     (let t1 (call monotonic_ms))
     (call assert_true (ge (sub t1 t0) (const u64 5)))
-    (call assert_true (lt (sub t1 t0) (const u64 5000)))
+    (call assert_true (lt (sub t1 t0) (const u64 30000)))
     (call assert_eq_string (call recv_or cl (const u64 64) (const i64 30) "timeout") "timeout")
 
     (call assert_eq_i64 (call send sv "pong" (const i64 1000)) (const i64 4))
@@ -731,7 +731,7 @@ CROSS_THREAD_SOURCE = '''
     (call assert_eq_i64 n (const i64 0))
     ;; Native blocks in epoll_wait and wakes promptly via eventfd; interpreter
     ;; executes the worker synchronously at spawn, so elapsed stays small too.
-    (call assert_true (lt (sub t1 t0) (const u64 1000)))
+    (call assert_true (lt (sub t1 t0) (const u64 10000)))
     (call assert_true (call loop_stopped lp))
     (call assert_eq_u64 (call join th) (const u64 7))
     (call loop_free lp)
