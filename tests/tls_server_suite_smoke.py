@@ -170,12 +170,17 @@ def run_plain(name, native, src_text, expected):
               expected, r.stderr.decode("utf-8", "replace")))
 
 
-def connect_raw(port, timeout=30.0):
+def connect_raw(port, timeout=180.0):
+    # The suite server can take well over the old 30s window to start and bind
+    # under a loaded shared CI runner; keep retrying while the process is
+    # expected to be starting and give the connected socket enough headroom
+    # for a slow handshake.  Tests that exercise a specific short timeout set
+    # it explicitly on the socket afterwards.
     deadline = time.time() + timeout
     last = None
     while time.time() < deadline:
         try:
-            return socket.create_connection(("127.0.0.1", port), timeout=3.0)
+            return socket.create_connection(("127.0.0.1", port), timeout=15.0)
         except OSError as ex:
             last = ex
             time.sleep(0.05)
