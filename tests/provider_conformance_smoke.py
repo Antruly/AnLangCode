@@ -304,13 +304,17 @@ CANCEL_TIMEOUT_SOURCE = '''
     ;; Deadline expiry completes the task with the stable timeout code 110.
     (let c2 (call c_new (const i64 0) (const u32 6)))
     (call c_slot_set c2 (const u32 0) (const i64 4))
-    (call c_slot_set c2 (const u32 1) (const i64 15))
+    ;; Use a 2s timer and a 5s poll budget: the elapsed lower bound below
+    ;; measures from just before run_once, so a short (15ms) deadline can
+    ;; already expire while the slow interpreter runs the intermediate
+    ;; assertions on a loaded runner, making run_once return in <5ms.
+    (call c_slot_set c2 (const u32 1) (const i64 2000))
     (let t2 (call add s c2))
     (call assert_true (gt t2 (const i64 0)))
     (call assert_eq_i64 (call run_until_idle s (fnref step)) (const i64 1))
     (call assert_eq_u32 (call task_state s t2) (call s_wait_timer))
     (let m0 (call monotonic_ms))
-    (call assert_eq_i64 (call run_once s (const i64 1000) (fnref step))
+    (call assert_eq_i64 (call run_once s (const i64 5000) (fnref step))
       (const i64 1))
     (let m1 (call monotonic_ms))
     (call assert_true (ge (sub m1 m0) (const u64 5)))
