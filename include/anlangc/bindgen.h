@@ -49,10 +49,14 @@ typedef struct anl_bindgen_options {
  * integer `#define NAME BODY` / `#undef NAME` macros; these resolve only
  * inside the bounded integer constant-expression evaluator for enum member
  * values, fixed array lengths and `#if`/`#elif` conditions, never as
- * declaration/type token
- * substitution. `sizeof(TYPE)` is evaluated only in enum/array constant
- * expressions on the baseline x86-64 SysV target (not in conditionals).
- * General macro expansion, function-like macros and system headers remain
+ * declaration/type token substitution. Function-like `#define NAME(args)`
+ * macros are recorded only for defined-ness (`defined NAME`/`defined(NAME)`,
+ * `#ifdef`/`#ifndef`/`#elifdef`/`#elifndef`, cleared by `#undef NAME`) and are
+ * never expanded or evaluated; using one in a constant expression is rejected
+ * with `E_UNSUPPORTED` (`function-like macro 'NAME' is not supported in
+ * bindgen constant expressions`). `sizeof(TYPE)` is evaluated only in
+ * enum/array constant expressions on the baseline x86-64 SysV target (not in
+ * conditionals). General macro expansion and system headers remain
  * unsupported.
  */
 anl_status anl_bindgen_header(anl_arena *arena, const char *source,

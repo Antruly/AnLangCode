@@ -25,8 +25,10 @@ zero, out-of-range shifts, unknown/forward/self references, sizeof/casts,
 assignment/comma/float/string forms and over-deep nesting), object-like
 integer `#define`/`#undef` macros resolved only inside those constant
 expressions (nested/recursive expansion with bounded depth, quoted includes,
-redefinition/undef/ordering rules and malformed/function-like/body/type-name
-rejections), and explicit
+redefinition/undef/ordering rules and malformed/body/type-name
+rejections), function-like macro defined-ness visible to conditionals and
+`#undef` (never expanded/evaluated; clear function-like rejection in constant
+expressions), and explicit
 rejections for
 unsupported aggregate, callback boundary, flexible/zero/unspecified arrays,
 pointer-to-array, variadic, bitfield, static/initialized/array/void/opaque/
@@ -3388,6 +3390,282 @@ def expect_conditionals():
     CHECK_COUNT += 1
 
 
+def expect_function_like_macros():
+    global CHECK_COUNT, NEG_COUNT
+    fndir = TMP / "fn_macro_pos"
+    (fndir / "inc").mkdir(parents=True)
+    (fndir / "inc" / "fn_cond_inc.h").write_text(
+        "#ifndef FN_COND_INC_H\n"
+        "#define FN_COND_INC_H\n"
+        "#define FN_INC_MACRO(x) ((x) * 3)\n"
+        "#ifdef FN_INC_MACRO\n"
+        "int32_t fn_from_include(void);\n"
+        "#endif\n"
+        "#endif\n")
+    header = fndir / "fn_macro_cond.h"
+    header.write_text('''#include <stdint.h>
+#define FN_DEF(x) ((x) + 1)
+#define FN_MULTI(a, b) \
+  ((a) * (b))
+#define FN_UNDEF(x) (x)
+#define FN_REDEF(x) ((x) + 1)
+#define FN_REDEF(y) ((y) + 2)
+#define FN_WEIRD(1) bogus
+#define FN_UNCLOSED(
+#define FN_MIX_FWD 1
+#define FN_MIX_FWD(x) ((x) + 1)
+#define FN_MIX_REV(x) ((x) + 1)
+#define FN_MIX_REV 7
+#ifdef FN_DEF
+int32_t fn_def_ifdef(void);
+#else
+int32_t fn_bad_ifdef(void);
+#endif
+#ifndef FN_DEF
+int32_t fn_bad_ifndef(void);
+#else
+int32_t fn_def_ifndef_else(void);
+#endif
+#if defined(FN_DEF)
+int32_t fn_def_defined_paren(void);
+#endif
+#if defined FN_DEF
+int32_t fn_def_defined_bare(void);
+#endif
+#ifndef FN_MISSING
+int32_t fn_missing_ifndef(void);
+#else
+int32_t fn_bad_missing_ifndef(void);
+#endif
+#if defined(FN_MISSING)
+int32_t fn_bad_missing_defined(void);
+#else
+int32_t fn_missing_defined_else(void);
+#endif
+#ifdef FN_MISSING
+int32_t fn_bad_missing_ifdef(void);
+#elifdef FN_DEF
+int32_t fn_elifdef_fn(void);
+#endif
+#ifndef FN_DEF
+int32_t fn_bad_elifndef_prior(void);
+#elifndef FN_MISSING
+int32_t fn_elifndef_fn(void);
+#endif
+#undef FN_UNDEF
+#ifdef FN_UNDEF
+int32_t fn_bad_after_undef(void);
+#else
+int32_t fn_after_undef(void);
+#endif
+#ifdef FN_UNDEF
+int32_t fn_bad_after_undef2(void);
+#elifndef FN_UNDEF
+int32_t fn_after_undef_elifndef(void);
+#endif
+#ifdef FN_REDEF
+int32_t fn_redef_still_defined(void);
+#endif
+#ifdef FN_WEIRD
+int32_t fn_weird_defined(void);
+#endif
+#ifdef FN_UNCLOSED
+int32_t fn_unclosed_defined(void);
+#endif
+#ifdef FN_MIX_FWD
+int32_t fn_mix_fwd_defined(void);
+#endif
+enum fn_mix_e { fn_mix_rev_value = FN_MIX_REV };
+#if FN_MIX_REV == 7
+int32_t fn_mix_rev_object(void);
+#endif
+#define FN_RELIFE(x) x
+#undef FN_RELIFE
+#define FN_RELIFE(y) y
+#ifdef FN_RELIFE
+int32_t fn_relife_defined(void);
+#endif
+#define FN_SWITCH(x) x
+#undef FN_SWITCH
+#define FN_SWITCH 9
+enum fn_switch_e { fn_switch_value = FN_SWITCH };
+#ifdef FN_SWITCH
+int32_t fn_switch_defined(void);
+#endif
+#ifdef FN_DEF
+#include "inc/fn_cond_inc.h"
+#endif
+#ifdef FN_INC_MACRO
+int32_t fn_include_macro_visible(void);
+#endif
+#ifdef FN_MISSING_INC
+#include "inc/does_not_exist_fn.h"
+int32_t fn_bad_missing_include(void);
+#endif
+''')
+    p = bindgen(header, None, binding_id="example.fnmacro")
+    if p.returncode != 0:
+        fail("bindgen function-like macro defined-ness positive", p)
+    text = p.stdout.decode()
+    fn_names = re.findall(r"^    \(fn ([a-z0-9_]+)\n", text, re.M)
+    expected_fns = sorted([
+        "fn_after_undef", "fn_after_undef_elifndef", "fn_def_defined_bare",
+        "fn_def_defined_paren", "fn_def_ifdef", "fn_def_ifndef_else",
+        "fn_elifdef_fn", "fn_elifndef_fn", "fn_from_include",
+        "fn_include_macro_visible", "fn_missing_defined_else",
+        "fn_missing_ifndef", "fn_mix_fwd_defined", "fn_mix_rev_object",
+        "fn_redef_still_defined", "fn_relife_defined",
+        "fn_switch_defined", "fn_unclosed_defined", "fn_weird_defined",
+    ])
+    if fn_names != expected_fns:
+        fail(f"unexpected function-like macro function set/order: "
+             f"{fn_names!r}", extra=text)
+    if "(value fn_mix_rev_value 7)" not in text:
+        fail("function-like -> object-like replacement value mismatch",
+             extra=text)
+    if "(value fn_switch_value 9)" not in text:
+        fail("undef function-like then object-like value mismatch",
+             extra=text)
+    if "fn_bad_" in text:
+        fail("function-like macro condition emitted dead branch", extra=text)
+    CHECK_COUNT += 1
+
+    # HEADER's multiline GEN_TAG(x) function-like macro is visible to #ifdef:
+    # the guarded branch is taken while its prior output stays byte-identical
+    # (checked in expect_integer_macros).
+    guarded = TMP / "gen_fn_macro_guard.h"
+    guarded.write_text(
+        HEADER +
+        "#ifdef GEN_TAG\n"
+        "int32_t gen_tag_defined(int32_t x);\n"
+        "#else\n"
+        "int32_t gen_tag_branch_wrong(int32_t x);\n"
+        "#endif\n")
+    pguard = bindgen(guarded, None, binding_id="example.genguard")
+    if pguard.returncode != 0:
+        fail("bindgen HEADER GEN_TAG #ifdef positive", pguard)
+    gtext = pguard.stdout.decode()
+    if ("gen_tag_defined" not in gtext or
+            "gen_tag_branch_wrong" in gtext):
+        fail("HEADER GEN_TAG #ifdef wrong branch", extra=gtext)
+    CHECK_COUNT += 1
+
+    # Real clang-compiled C library gated by function-like macro defined-ness:
+    # dynamic and static two-backend parity.
+    cdir = TMP / "fn_macro_lib"
+    cdir.mkdir()
+    cheader = cdir / "fnlib.h"
+    cheader.write_text(
+        "#include <stdint.h>\n"
+        "#ifndef FNLIB_H\n"
+        "#define FNLIB_H\n"
+        "#define FNLIB_ADD(a, b) ((a) + (b))\n"
+        "#define FNLIB_MUL(a, b) ((a) * (b))\n"
+        "#ifdef FNLIB_ADD\n"
+        "int32_t fnlib_add_enabled(int32_t x);\n"
+        "#else\n"
+        "int32_t fnlib_add_disabled(int32_t x);\n"
+        "#endif\n"
+        "#if defined(FNLIB_MUL) && !defined(FNLIB_MISSING)\n"
+        "int32_t fnlib_mul_enabled(int32_t x);\n"
+        "#else\n"
+        "int32_t fnlib_mul_disabled(int32_t x);\n"
+        "#endif\n"
+        "#undef FNLIB_ADD\n"
+        "#ifdef FNLIB_ADD\n"
+        "int32_t fnlib_add_still_defined(int32_t x);\n"
+        "#else\n"
+        "int32_t fnlib_add_removed(int32_t x);\n"
+        "#endif\n"
+        "#ifndef FNLIB_MUL\n"
+        "int32_t fnlib_mul_missing(int32_t x);\n"
+        "#else\n"
+        "int32_t fnlib_mul_present(int32_t x);\n"
+        "#endif\n"
+        "#endif\n")
+    csrc = cdir / "fnlib.c"
+    csrc.write_text(
+        '#include "fnlib.h"\n'
+        "int32_t fnlib_add_enabled(int32_t x) { return x + 1; }\n"
+        "int32_t fnlib_mul_enabled(int32_t x) { return x * 2; }\n"
+        "int32_t fnlib_add_removed(int32_t x) { return x + 3; }\n"
+        "int32_t fnlib_mul_present(int32_t x) { return x + 5; }\n")
+    clib = cdir / "libfnlib.so"
+    cc = run([CLANG, "-shared", "-fPIC", "-std=c23", "-I", cdir, csrc,
+              "-o", clib])
+    if cc.returncode != 0:
+        fail("compile function-like macro C library", cc)
+    cobj = cdir / "fnlib.o"
+    cc_obj = run([CLANG, "-c", "-O2", "-fPIC", "-std=c23", "-I", cdir,
+                  csrc, "-o", cobj])
+    if cc_obj.returncode != 0:
+        fail("compile function-like macro static C object", cc_obj)
+    cstatic = cdir / "libfnlib.a"
+    ar = run([AR, "rcs", cstatic, cobj])
+    if ar.returncode != 0:
+        fail("archive function-like macro C library", ar)
+    cbinding = TMP / "fnlib.anlbind"
+    pb = bindgen(cheader, cbinding, link_name="fnlib",
+                 runtime_name=str(clib), binding_id="example.fnlib")
+    if pb.returncode != 0:
+        fail("bindgen function-like macro library positive", pb)
+    ctext = cbinding.read_text()
+    cfns = re.findall(r"^    \(fn ([a-z0-9_]+)\n", ctext, re.M)
+    expected_cfns = ["fnlib_add_enabled", "fnlib_add_removed",
+                     "fnlib_mul_enabled", "fnlib_mul_present"]
+    if cfns != expected_cfns:
+        fail(f"unexpected function-like macro library functions: {cfns!r}",
+             extra=ctext)
+    capp = TMP / "fnlib_app.anl"
+    capp.write_text('''(anl 1 (module fnlib.app)
+  (fn main (params) (ret i32) (effects io alloc abort task)
+    (println (unsafe (call.extern example.fnlib fnlib_add_enabled
+      (const i32 4))))
+    (println (unsafe (call.extern example.fnlib fnlib_mul_enabled
+      (const i32 4))))
+    (println (unsafe (call.extern example.fnlib fnlib_add_removed
+      (const i32 4))))
+    (println (unsafe (call.extern example.fnlib fnlib_mul_present
+      (const i32 4))))
+    (return (const i32 0))))
+''')
+    expected_out = b"5\n8\n7\n9\n"
+    chk = run([ANLANG, "ffi-check", ABI, cbinding, capp])
+    if chk.returncode != 0 or b"ffi check ok:" not in chk.stdout:
+        fail("ffi-check generated function-like macro binding", chk)
+    ir = run([ANLANG, "ffi-run", ABI, cbinding, capp])
+    if ir.returncode != 0 or ir.stderr or ir.stdout != expected_out + b"0\n":
+        fail("ffi-run generated function-like macro binding mismatch",
+             extra=f"stdout={ir.stdout!r}", proc=ir)
+    ll = TMP / "fnlib_app.ll"
+    em = run([ANLANG, "ffi-emit-llvm", ABI, cbinding, capp, ll])
+    if em.returncode != 0 or em.stderr or not ll.exists():
+        fail("ffi-emit-llvm generated function-like macro binding", em)
+    exe = TMP / "fnlib_app.bin"
+    cc2 = run([CLANG, "-O2", ll, "-o", exe, f"-L{cdir}", "-lfnlib",
+               f"-Wl,-rpath,{cdir}", "-lm", "-ldl"])
+    if cc2.returncode != 0 or cc2.stderr:
+        fail("clang link generated function-like macro binding IR", cc2)
+    rn = subprocess.run([str(exe)], cwd=str(ROOT), env=clean_env(),
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        timeout=60)
+    if rn.returncode != 0 or rn.stderr or rn.stdout != expected_out:
+        fail("native generated function-like macro binding mismatch",
+             extra=f"stdout={rn.stdout!r} expected={expected_out!r}")
+    static_exe = TMP / "fnlib_app_static.bin"
+    cc_s = run([CLANG, "-O2", ll, cstatic, "-o", static_exe, "-lm", "-ldl"])
+    if cc_s.returncode != 0 or cc_s.stderr:
+        fail("clang static link generated function-like macro binding IR",
+             cc_s)
+    rns = subprocess.run([str(static_exe)], cwd=str(ROOT), env=clean_env(),
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         timeout=60)
+    if rns.returncode != 0 or rns.stderr or rns.stdout != expected_out:
+        fail("native static generated function-like macro binding mismatch",
+             extra=f"stdout={rns.stdout!r} expected={expected_out!r}")
+    CHECK_COUNT += 1
+
+
 def expect_sizeof():
     global CHECK_COUNT, NEG_COUNT
     # Direct enumeration/macro-body positives replacing the former negatives.
@@ -4184,7 +4462,26 @@ def expect_rejections():
          "E_UNSUPPORTED", "positive integer constant"),
         ("macro_function_like_const_expr",
          "#define FN(x) ((x) + 1)\nenum e { a = FN(2) };",
-         "E_TYPE_INVALID", "unknown enum constant 'FN'"),
+         "E_UNSUPPORTED",
+         "function-like macro 'FN' is not supported in bindgen constant "
+         "expressions"),
+        ("macro_function_like_array_length",
+         "#define FN(x) ((x) + 1)\nstruct s { int data[FN(2)]; }; "
+         "int f(struct s x);",
+         "E_UNSUPPORTED",
+         "function-like macro 'FN' is not supported in bindgen constant "
+         "expressions"),
+        ("macro_function_like_macro_body",
+         "#define FN(x) ((x) + 1)\n#define M (FN + 1)\n"
+         "enum e { a = M };",
+         "E_UNSUPPORTED",
+         "function-like macro 'FN' is not supported in bindgen constant "
+         "expressions"),
+        ("macro_object_then_function_like_const_expr",
+         "#define X 1\n#define X(a) ((a) + 1)\nenum e { a = X };",
+         "E_UNSUPPORTED",
+         "function-like macro 'X' is not supported in bindgen constant "
+         "expressions"),
         ("macro_empty_name",
          "#define\nenum e { a = 1 };",
          "FORMAT", "malformed #define directive: expected macro name"),
@@ -4312,7 +4609,23 @@ def expect_rejections():
          "E_UNSUPPORTED", "string literals are not supported"),
         ("cond_if_function_like_macro",
          "#define FN(x) ((x) + 1)\n#if FN(1)\n#endif\nint f(void);",
-         "FORMAT", "unexpected token after conditional directive expression"),
+         "E_UNSUPPORTED",
+         "function-like macro 'FN' is not supported in bindgen constant "
+         "expressions"),
+        ("cond_if_function_like_bare",
+         "#define FN(x) ((x) + 1)\n#if FN\n#endif\nint f(void);",
+         "E_UNSUPPORTED",
+         "function-like macro 'FN' is not supported in bindgen constant "
+         "expressions"),
+        ("cond_if_function_like_in_macro_body",
+         "#define FN(x) ((x) + 1)\n#define M FN\n#if M\n#endif\n"
+         "int f(void);",
+         "E_UNSUPPORTED",
+         "function-like macro 'FN' is not supported in bindgen constant "
+         "expressions"),
+        ("cond_ifdef_missing_after_fn_macro",
+         "#define FN(x) ((x) + 1)\n#ifdef\n#endif\nint f(void);",
+         "FORMAT", "malformed #ifdef directive: expected macro name"),
         ("cond_if_too_deep",
          "".join("#if 1\n" for _ in range(65)) +
          "int f(void);\n" + "".join("#endif\n" for _ in range(65)),
@@ -4496,6 +4809,7 @@ try:
     expect_local_includes()
     expect_constant_expressions()
     expect_integer_macros()
+    expect_function_like_macros()
     expect_sizeof()
     expect_conditionals()
     expect_rejections()

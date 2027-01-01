@@ -216,6 +216,7 @@ typedef struct bg_include_state {
 typedef struct bg_macro_event {
   size_t pos;
   bool is_define;
+  bool function_like;
   const char *name;
   size_t name_len;
   const char *body;
@@ -701,12 +702,14 @@ static const bg_macro_event *bg_macro_active_now(bg_parser *p,
   return active;
 }
 
-/* Looks up a macro visible at expanded-source offset `use_pos`. Events are
- * recorded in inclusion order with nondecreasing positions, so later
- * definitions/undefs only affect uses at or after them. */
-static bool bg_macro_lookup(bg_parser *p, size_t use_pos, const char *name,
-                            size_t name_len, const char **body,
-                            size_t *body_len) {
+/* Returns the active macro event visible at expanded-source offset `use_pos`,
+ * or NULL when `name` is undefined there. Events are recorded in inclusion
+ * order with nondecreasing positions, so later definitions/undefs only affect
+ * uses at or after them. Callers check `function_like` to distinguish object-
+ * like bodies from function-like defined-ness. */
+static const bg_macro_event *bg_macro_lookup(bg_parser *p, size_t use_pos,
+                                             const char *name,
+                                             size_t name_len) {
   const bg_macro_event *active = NULL;
   for (size_t i = 0; i < p->macro_event_count; ++i) {
     const bg_macro_event *ev = &p->macro_events[i];
@@ -717,12 +720,7 @@ static bool bg_macro_lookup(bg_parser *p, size_t use_pos, const char *name,
       active = ev->is_define ? ev : NULL;
     }
   }
-  if (active == NULL) {
-    return false;
-  }
-  *body = active->body;
-  *body_len = active->body_len;
-  return true;
+  return active;
 }
 
 static bool bg_is_macro_ident_start(char c) {
@@ -757,8 +755,25 @@ static bool bg_handle_define(bg_parser *p, bg_include_state *st,
   }
   const size_t name_len = pos - name_start;
   /* Function-like macro: '(' immediately follows the name with no
-   * whitespace. Keep the pre-existing behaviour of skipping it silently. */
+   * whitespace. Record only its defined-ness for #ifdef/#ifndef/defined and
+   * #undef; it is never expanded or evaluated. Redefinition (including
+   * object-like/function-like transitions) is always accepted without body
+   * comparison, and malformed parameter lists keep being accepted as before. */
   if (pos < n && logical[pos] == '(') {
+    char *name_copy = bg_strndup(p, logical + name_start, name_len);
+    if (name_copy == NULL) {
+      return false;
+    }
+    bg_macro_event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.pos = st->out.len;
+    ev.is_define = true;
+    ev.function_like = true;
+    ev.name = name_copy;
+    ev.name_len = name_len;
+    if (!bg_macro_event_push(p, ev)) {
+      return false;
+    }
     return true;
   }
   /* Empty object-like bodies (`#define GUARD` or comment-only) are valid C
@@ -828,7 +843,7 @@ static bool bg_handle_define(bg_parser *p, bg_include_state *st,
   }
   const bg_macro_event *active =
       bg_macro_active_now(p, logical + name_start, name_len);
-  if (active != NULL) {
+  if (active != NULL && !active->function_like) {
     if (active->body_len == body_len &&
         memcmp(active->body, logical + body_start, body_len) == 0) {
       return true; /* identical redefinition is allowed */
@@ -4867,10 +4882,9 @@ static bool bg_cexpr_parse_primary(bg_cexpr_ctx *ctx, bg_cval *out) {
         }
         const size_t use_pos =
             (ctx->anchored || ctx->pp_if) ? ctx->use_pos : tok->start;
-        const char *body = NULL;
-        size_t body_len = 0;
-        if (!bg_macro_lookup(p, use_pos, tok->text, tok->len, &body,
-                             &body_len)) {
+        const bg_macro_event *active =
+            bg_macro_lookup(p, use_pos, tok->text, tok->len);
+        if (active == NULL) {
           if (ctx->pp_if) {
             /* Undefined identifiers evaluate to 0 in #if/#elif. */
             out->bits = 0u;
@@ -4883,6 +4897,15 @@ static bool bg_cexpr_parse_primary(bg_cexpr_ctx *ctx, bg_cval *out) {
                                "expression",
                                (int)tok->len, tok->text);
         }
+        if (active->function_like) {
+          return bg_cexpr_fail(
+              ctx, tok->start, tok->end, ANL_DIAG_UNSUPPORTED,
+              "function-like macro '%.*s' is not supported in bindgen "
+              "constant expressions",
+              (int)tok->len, tok->text);
+        }
+        const char *body = active->body;
+        const size_t body_len = active->body_len;
         if (body_len == 0u) {
           return bg_cexpr_fail(ctx, tok->start, tok->end,
                                ANL_DIAG_TYPE_INVALID,

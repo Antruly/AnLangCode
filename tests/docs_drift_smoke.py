@@ -96,6 +96,9 @@ STALE_PHRASES = {
     ],
     "docs/C_FFI.md": [
         "Windows `dllexport`/`.dll` 导出仍属于 C-2 阶段，尚未实现",
+        "保持跳过且不记录",
+        "函数式宏未记录",
+        "函数式宏跳过",
     ],
     "docs/GENERIC_CALLBACKS.md": [
         "设计冻结，尚未实现",
@@ -393,6 +396,8 @@ DOC_ASSERTIONS = [
             "PE32+",
             "make win-native-test",
             "对象式整数宏",
+            "函数式宏定义可见性",
+            "function-like macro 'NAME' is not supported in bindgen constant expressions",
             "differing redefinition of macro",
             "macro expansion depth exceeds limit of 32",
             "条件编译",
@@ -415,6 +420,9 @@ DOC_ASSERTIONS = [
             ("src/ffi/bindgen.c", "sizeof requires the baseline x86-64 SysV target"),
             ("src/ffi/bindgen.c", "unsupported sizeof type form in bindgen"),
             ("src/ffi/bindgen.c", "sizeof is not supported"),
+            ("src/ffi/bindgen.c", "function-like macro"),
+            ("src/ffi/bindgen.c", "function_like"),
+            ("include/anlangc/bindgen.h", "Function-like"),
         ],
     },
     {

@@ -11,6 +11,38 @@ conventional commit subjects.
 
 ### Added
 
+- Support function-like macro defined-ness in bindgen conditionals and
+  `#undef` (`src/ffi/bindgen.c`, `include/anlangc/bindgen.h`,
+  `tests/bindgen_smoke.py`, `make bindgen-test` / `BINDGEN_OK`): function-like
+  `#define NAME(args) ...` macros (with `(` immediately after `NAME`) are now
+  recorded in the inclusion-ordered parser macro table with a function-like
+  marker instead of being silently skipped. They are never expanded or
+  evaluated; they are visible only to `defined NAME`/`defined(NAME)`,
+  `#ifdef`/`#ifndef`/`#elifdef`/`#elifndef`, and `#undef` (which clears both
+  object-like and function-like entries), respecting position and
+  redefinition. Function-like redefinition is always accepted without body
+  comparison (last definition wins), malformed parameter lists stay accepted
+  as defined function-like macros as long as the name and `(` are present,
+  and the shared object-like/function-like namespace resolves to the latest
+  definition (object-like to function-like rejects constant-expression use as
+  function-like; function-like to object-like evaluates as object-like).
+  Object-like validation, evaluation, and diagnostics are unchanged. Using a
+  function-like macro in an enum value, fixed array length, macro body, or
+  `#if`/`#elif` operand is a stable `E_UNSUPPORTED` rejection:
+  `function-like macro 'NAME' is not supported in bindgen constant
+  expressions`. Headers without conditionals keep byte-identical `.anlbind`
+  output (including HEADER with `GEN_TAG(x)`); headers guarded by
+  `#ifdef GEN_TAG` take the defined branch. Tests update
+  `macro_function_like_const_expr` and `cond_if_function_like_macro` to the
+  new diagnostic and add function-like conditional/undef/redefinition/
+  same-name/condition-gated include positives, a real clang-compiled
+  function-like-macro conditional C library with dynamic/static two-backend
+  parity, and constant-expression/`#if`-operand/malformed-`#ifdef` negatives;
+  `docs/C_FFI.md` §2.1/§9, `docs/ANLBIND_FORMAT.md` §3,
+  `docs/AI_TOOLING.md`, `docs/LANGUAGE_COMPLETION.md` (`abi`),
+  `BACKLOG_AUDIT.md` (BA-004), `.claude/skills` and
+  `tests/docs_drift_smoke.py` are synchronized.
+
 - Support bounded `sizeof(TYPE)` in bindgen constant expressions
   (`src/ffi/bindgen.c`, `tests/bindgen_smoke.py`, `make bindgen-test` /
   `BINDGEN_OK`): `anlangc bindgen` now evaluates `sizeof ( TYPE )` in enum
