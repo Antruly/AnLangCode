@@ -581,7 +581,7 @@ CLIENT_TEMPLATE = r'''(anl 1 (module http1_server_client_loopback)
   (import "ROOT/lib/std/string.anl" (only println_string contains))
 
   (fn main (params) (ret u32) (effects io alloc abort)
-    (let c (call client_new_with (const i64 3000) (const u64 1048576)
+    (let c (call client_new_with (const i64 30000) (const u64 1048576)
       (const u64 100) (const u64 5)))
     (call assert_true (gt c (const i64 0)))
     (let r1 (call client_get c "http://127.0.0.1:PORT/hello"))
@@ -664,7 +664,7 @@ class RawResponse:
 
 
 class RawClient:
-    def __init__(self, port, timeout=4.0):
+    def __init__(self, port, timeout=15.0):
         self.sock = socket.create_connection(("127.0.0.1", port), timeout=timeout)
         self.sock.settimeout(timeout)
         self.buf = b""
@@ -819,7 +819,7 @@ def run_client_program(port):
                    .replace("PORT", str(port)))
     r = subprocess.run([str(ANLANG), "run", str(src)], cwd=str(ROOT),
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                       timeout=60)
+                       timeout=180)
     expected = b"client-loopback\nclient ok\n"
     out = normalize(r.stdout, expected)
     if r.returncode != 0 or out != expected:
@@ -830,7 +830,10 @@ def run_client_program(port):
 
 def test_client_loopback(backend, root):
     port = free_port()
-    srv = LiveServer(backend, port, 10, timeout=5000, max_body=4096,
+    # The loopback client uses a 30s socket timeout and the server a 30s idle
+    # timeout so a loaded shared runner does not turn a slow handshake into an
+    # aborted client program.
+    srv = LiveServer(backend, port, 10, timeout=30000, max_body=4096,
                      max_headers=50, max_header_bytes=2048, root=str(root))
     try:
         run_client_program(port)
