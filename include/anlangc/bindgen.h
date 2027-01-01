@@ -72,7 +72,17 @@ typedef struct anl_bindgen_options {
  * with `E_UNSUPPORTED` (`function-like macro 'NAME' is not supported in
  * bindgen constant expressions`). `sizeof(TYPE)` is evaluated only in
  * enum/array constant expressions on the baseline x86-64 SysV target (not in
- * conditionals). Integer casts `(TYPE) expr` to integer scalar keywords,
+ * conditionals). `_Alignof(TYPE)` is evaluated in the same enum/array/macro-
+ * body and file-scope `_Static_assert`/`static_assert` constant expressions
+ * on the baseline target only: it accepts scalar keywords/aliases/typedefs,
+ * complete named struct/union/enum tags or typedefs, arbitrary-depth
+ * pointers, and fixed/multidimensional arrays and yields an unsigned 64-bit
+ * alignment value; expressions, `void`, unknown/incomplete/opaque types,
+ * function types/function pointers/pointer-to-array abstract declarators,
+ * `restrict`, non-positive or overflowing array lengths, and non-baseline
+ * targets are rejected, and `_Alignof` inside `#if`/`#elif` (including macro
+ * bodies expanded there) is `E_UNSUPPORTED` (`_Alignof is not supported in
+ * bindgen constant expressions`). Integer casts `(TYPE) expr` to integer scalar keywords,
  * built-in integer aliases/integer-scalar typedefs, and complete enum types
  * are evaluated in the same enum/array/macro-body contexts on the baseline
  * target: the 64-bit two's-complement value is truncated to the target width
@@ -86,7 +96,7 @@ typedef struct anl_bindgen_options {
  * are accepted and emit nothing into `.anlbind`: the condition is evaluated
  * with the same bounded integer constant-expression evaluator used for enum
  * values and array lengths at the declaration's source position (so `sizeof`,
- * integer casts, active object-like integer macros and previously declared
+ * `_Alignof`, integer casts, active object-like integer macros and previously declared
  * enum constants are visible, while forward/unknown references and UB are
  * stable diagnostics; conditions inside `#if 0` are skipped). The optional
  * message must be one or more adjacent plain `"..."` string literals (escapes

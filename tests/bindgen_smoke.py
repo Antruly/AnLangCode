@@ -24,11 +24,14 @@ interpreter/native parity), tampered `.anlbind` contract/ABI/layout/symbol/
 enum/field/callback/global-metadata rejections, bounded integer constant
 expressions for enum member values and fixed array lengths (literals,
 character literals, parentheses, unary/binary/ternary operators,
-previously declared enum constants, bounded sizeof(TYPE) and bounded
+previously declared enum constants, bounded sizeof(TYPE), bounded
+`_Alignof(TYPE)` (scalars/aliases/typedefs, pointers, complete named
+aggregates/enums, fixed/multidimensional arrays; baseline target only, not in
+`#if`/`#elif`) and bounded
 integer casts `(TYPE) expr` with truncating sign/zero extension and `_Bool`
 normalization, with stable rejections for division by
 zero, out-of-range shifts, unknown/forward/self references, unsupported
-sizeof forms, casts to non-integer/pointer/aggregate/array/void/function/
+sizeof/_Alignof forms, casts to non-integer/pointer/aggregate/array/void/function/
 incomplete-enum/unknown/anonymous or non-baseline targets, casts in
 `#if`/`#elif`, assignment/comma/float/string forms and over-deep nesting), object-like
 integer `#define`/`#undef` macros resolved only inside those constant
@@ -4605,6 +4608,426 @@ int32_t sz_bounds_size(void) { return (int32_t)sizeof(sz_bounds); }
     NEG_COUNT += 1
 
 
+def expect_alignof():
+    global CHECK_COUNT, NEG_COUNT
+    # Direct enum/macro/array/_Static_assert positives.
+    simple = TMP / "alignof_simple.h"
+    simple.write_text(
+        "#define AL_INT _Alignof(int)\n"
+        "struct al_box { char c; double d; };\n"
+        "enum e { a = _Alignof(int), b = AL_INT, c = _Alignof(long) * 2, "
+        "d = _Alignof(int) + 1 };\n"
+        "typedef int arr[_Alignof(double)];\n"
+        "struct s { arr data; };\n"
+        "_Static_assert(_Alignof(int) == 4);\n"
+        "_Static_assert(_Alignof(struct al_box) == 8, \"box align\");\n"
+        "_Static_assert(_Alignof(struct s) == 4);\n"
+        "int take(struct s v);\n")
+    ps = bindgen(simple, None, binding_id="example.alsimple")
+    if ps.returncode != 0:
+        fail("bindgen alignof enum/macro/static_assert positive", ps)
+    stext = ps.stdout.decode()
+    for needle in ("(value a 4)", "(value b 4)", "(value c 16)",
+                   "(value d 5)", "(array c-int 8)",
+                   "(layout-check (size 16) (align 8) (offset c 0) "
+                   "(offset d 8))",
+                   "(layout-check (size 32) (align 4) (offset data 0))"):
+        if needle not in stext:
+            fail(f"bindgen alignof simple output missing {needle!r}",
+                 extra=stext)
+    CHECK_COUNT += 1
+
+    # Positive matrix: scalar categories, typedefs, pointers, arrays,
+    # complete aggregates/enums, expressions and layout consistency.
+    aldir = TMP / "alignof_lib"
+    aldir.mkdir()
+    header = aldir / "allib.h"
+    header.write_text('''#include <stdint.h>
+#include <stddef.h>
+#include <sys/types.h>
+
+typedef int32_t al_i32;
+typedef int64_t al_arr3[3];
+typedef struct al_pair al_pair_t;
+struct al_pair { char tag; int32_t value; };
+struct al_wide { char c; double d; };
+union al_union { char c; double d; };
+struct al_nested { char c; struct al_wide w; };
+struct al_arrfield { char c; int a[3]; };
+typedef struct al_wide al_wide_arr[2];
+enum al_enum { al_enum_a = 1, al_enum_b = 2 };
+enum al_enum16 : unsigned short { al_enum16_a = 1 };
+typedef enum al_enum16 al_enum16_t;
+
+#define AL_INT _Alignof(int)
+#define AL_STRUCT (_Alignof(struct al_wide) * 2 + _Alignof(char))
+#define AL_NESTED (AL_STRUCT + _Alignof(long))
+
+enum al_values {
+  av_bool = _Alignof(_Bool),
+  av_char = _Alignof(char),
+  av_schar = _Alignof(signed char),
+  av_uchar = _Alignof(unsigned char),
+  av_short = _Alignof(short),
+  av_ushort = _Alignof(unsigned short),
+  av_int = _Alignof(int),
+  av_signed = _Alignof(signed),
+  av_signed_int = _Alignof(signed int),
+  av_uint = _Alignof(unsigned),
+  av_uint_int = _Alignof(unsigned int),
+  av_long = _Alignof(long),
+  av_long_int = _Alignof(long int),
+  av_signed_long = _Alignof(signed long),
+  av_signed_long_int = _Alignof(signed long int),
+  av_ulong = _Alignof(unsigned long),
+  av_ulong_int = _Alignof(unsigned long int),
+  av_llong = _Alignof(long long),
+  av_llong_int = _Alignof(long long int),
+  av_signed_llong = _Alignof(signed long long),
+  av_signed_llong_int = _Alignof(signed long long int),
+  av_ullong = _Alignof(unsigned long long),
+  av_ullong_int = _Alignof(unsigned long long int),
+  av_float = _Alignof(float),
+  av_double = _Alignof(double),
+  av_i32 = _Alignof(int32_t),
+  av_u64 = _Alignof(uint64_t),
+  av_size = _Alignof(size_t),
+  av_ssize = _Alignof(ssize_t),
+  av_ptrdiff = _Alignof(ptrdiff_t),
+  av_user_td = _Alignof(al_i32),
+  av_arr_td = _Alignof(al_arr3),
+  av_wide_arr_td = _Alignof(al_wide_arr),
+  av_ptr = _Alignof(int *),
+  av_const_ptr = _Alignof(const int *),
+  av_ptr_const = _Alignof(int * const),
+  av_pp = _Alignof(int **),
+  av_voidptr = _Alignof(void *),
+  av_pair = _Alignof(struct al_pair),
+  av_pair_td = _Alignof(al_pair_t),
+  av_wide = _Alignof(struct al_wide),
+  av_union = _Alignof(union al_union),
+  av_nested = _Alignof(struct al_nested),
+  av_arrfield = _Alignof(struct al_arrfield),
+  av_enum = _Alignof(enum al_enum),
+  av_enum16 = _Alignof(enum al_enum16),
+  av_enum16_td = _Alignof(al_enum16_t),
+  av_arr = _Alignof(int[3]),
+  av_md = _Alignof(int[2][3]),
+  av_ptr_arr = _Alignof(int *[3]),
+  av_wide_arr = _Alignof(struct al_wide[2]),
+  av_expr = _Alignof(int) * 2 + 1,
+  av_sub = _Alignof(struct al_wide) - _Alignof(char),
+  av_tern = _Alignof(char) < _Alignof(double) ? _Alignof(long) : 0,
+  av_macro = AL_INT,
+  av_macro_expr = AL_STRUCT,
+  av_macro_nested = AL_NESTED,
+  av_nested_expr = _Alignof(int[_Alignof(long)]),
+  av_nested_ptr_arr = _Alignof(int *[_Alignof(int)]),
+  av_qual = _Alignof(const volatile int),
+  av_const_ptr_qual = _Alignof(int *const volatile)
+};
+
+typedef int al_bounds[_Alignof(struct al_wide) * 2 + 1];
+typedef int al_qualdim[(_Alignof(int) + _Alignof(char))];
+typedef int al_pair_arr[_Alignof(struct al_pair) / _Alignof(char)];
+struct al_shapes {
+  al_pair_t pair;
+  int grid[2][_Alignof(struct al_wide) / _Alignof(int)];
+  char tail[_Alignof(double) - _Alignof(int)];
+};
+struct al_array_shapes {
+  al_bounds bounds;
+  al_qualdim qualdim;
+  al_pair_arr pairs;
+};
+_Static_assert(_Alignof(struct al_wide) == 8, "wide align");
+_Static_assert(_Alignof(int[2][3]) == 4);
+_Static_assert(_Alignof(enum al_enum16) == 2);
+_Static_assert(AL_INT * 2 == 8, "macro align");
+
+int32_t al_layout_probe(void);
+int32_t al_enum_checks(void);
+int32_t al_shape_checks(void);
+int32_t al_macro_value(void);
+int32_t al_bounds_size(void);
+''')
+    src = aldir / "allib.c"
+    src.write_text('''#include "allib.h"
+#include <stddef.h>
+int32_t al_layout_probe(void) {
+  if (_Alignof(_Bool) != 1) return 101;
+  if (_Alignof(char) != 1) return 102;
+  if (_Alignof(short) != 2) return 103;
+  if (_Alignof(int) != 4) return 104;
+  if (_Alignof(long) != 8) return 105;
+  if (_Alignof(long long) != 8) return 106;
+  if (_Alignof(float) != 4) return 107;
+  if (_Alignof(double) != 8) return 108;
+  if (_Alignof(void *) != 8) return 109;
+  if (_Alignof(int **) != 8) return 110;
+  if (_Alignof(struct al_pair) != 4) return 111;
+  if (_Alignof(struct al_wide) != 8) return 112;
+  if (_Alignof(union al_union) != 8) return 113;
+  if (_Alignof(enum al_enum) != 4) return 114;
+  if (_Alignof(enum al_enum16) != 2) return 115;
+  if (_Alignof(int[2][3]) != 4) return 116;
+  if (_Alignof(int *[3]) != 8) return 117;
+  if (_Alignof(al_arr3) != 8) return 118;
+  if (_Alignof(al_wide_arr) != 8) return 119;
+  if (_Alignof(struct al_nested) != 8) return 120;
+  if (_Alignof(struct al_arrfield) != 4) return 121;
+  if (_Alignof(al_bounds) != 4) return 122;
+  if (_Alignof(al_enum16_t) != 2) return 123;
+  return 0;
+}
+int32_t al_enum_checks(void) {
+  if (av_bool != _Alignof(_Bool)) return 201;
+  if (av_char != _Alignof(char)) return 202;
+  if (av_schar != _Alignof(signed char)) return 203;
+  if (av_uchar != _Alignof(unsigned char)) return 204;
+  if (av_short != _Alignof(short)) return 205;
+  if (av_ushort != _Alignof(unsigned short)) return 206;
+  if (av_int != _Alignof(int)) return 207;
+  if (av_signed != _Alignof(signed)) return 208;
+  if (av_signed_int != _Alignof(signed int)) return 209;
+  if (av_uint != _Alignof(unsigned)) return 210;
+  if (av_uint_int != _Alignof(unsigned int)) return 211;
+  if (av_long != _Alignof(long)) return 212;
+  if (av_long_int != _Alignof(long int)) return 213;
+  if (av_signed_long != _Alignof(signed long)) return 214;
+  if (av_signed_long_int != _Alignof(signed long int)) return 215;
+  if (av_ulong != _Alignof(unsigned long)) return 216;
+  if (av_ulong_int != _Alignof(unsigned long int)) return 217;
+  if (av_llong != _Alignof(long long)) return 218;
+  if (av_llong_int != _Alignof(long long int)) return 219;
+  if (av_signed_llong != _Alignof(signed long long)) return 220;
+  if (av_signed_llong_int != _Alignof(signed long long int)) return 221;
+  if (av_ullong != _Alignof(unsigned long long)) return 222;
+  if (av_ullong_int != _Alignof(unsigned long long int)) return 223;
+  if (av_float != _Alignof(float)) return 224;
+  if (av_double != _Alignof(double)) return 225;
+  if (av_i32 != _Alignof(int32_t)) return 226;
+  if (av_u64 != _Alignof(uint64_t)) return 227;
+  if (av_size != _Alignof(size_t)) return 228;
+  if (av_ssize != _Alignof(ssize_t)) return 229;
+  if (av_ptrdiff != _Alignof(ptrdiff_t)) return 230;
+  if (av_user_td != _Alignof(al_i32)) return 231;
+  if (av_arr_td != _Alignof(al_arr3)) return 232;
+  if (av_wide_arr_td != _Alignof(al_wide_arr)) return 233;
+  if (av_ptr != _Alignof(int *)) return 234;
+  if (av_const_ptr != _Alignof(const int *)) return 235;
+  if (av_ptr_const != _Alignof(int * const)) return 236;
+  if (av_pp != _Alignof(int **)) return 237;
+  if (av_voidptr != _Alignof(void *)) return 238;
+  if (av_pair != _Alignof(struct al_pair)) return 239;
+  if (av_pair_td != _Alignof(al_pair_t)) return 240;
+  if (av_wide != _Alignof(struct al_wide)) return 241;
+  if (av_union != _Alignof(union al_union)) return 242;
+  if (av_nested != _Alignof(struct al_nested)) return 243;
+  if (av_arrfield != _Alignof(struct al_arrfield)) return 244;
+  if (av_enum != _Alignof(enum al_enum)) return 245;
+  if (av_enum16 != _Alignof(enum al_enum16)) return 246;
+  if (av_enum16_td != _Alignof(al_enum16_t)) return 247;
+  if (av_arr != _Alignof(int[3])) return 248;
+  if (av_md != _Alignof(int[2][3])) return 249;
+  if (av_ptr_arr != _Alignof(int *[3])) return 250;
+  if (av_wide_arr != _Alignof(struct al_wide[2])) return 251;
+  if (av_expr != _Alignof(int) * 2 + 1) return 252;
+  if (av_sub != _Alignof(struct al_wide) - _Alignof(char)) return 253;
+  if (av_tern != (_Alignof(char) < _Alignof(double) ? _Alignof(long) : 0))
+    return 254;
+  if (av_macro != AL_INT) return 255;
+  if (av_macro_expr != AL_STRUCT) return 256;
+  if (av_macro_nested != AL_NESTED) return 257;
+  if (av_nested_expr != _Alignof(int[_Alignof(long)])) return 258;
+  if (av_nested_ptr_arr != _Alignof(int *[_Alignof(int)])) return 259;
+  if (av_qual != _Alignof(const volatile int)) return 260;
+  if (av_const_ptr_qual != _Alignof(int *const volatile)) return 261;
+  return 0;
+}
+int32_t al_shape_checks(void) {
+  if (sizeof(struct al_shapes) != 28) return 301;
+  if (offsetof(struct al_shapes, pair) != 0) return 302;
+  if (offsetof(struct al_shapes, grid) != 8) return 303;
+  if (offsetof(struct al_shapes, tail) != 24) return 304;
+  if (sizeof(struct al_array_shapes) != 104) return 305;
+  if (offsetof(struct al_array_shapes, bounds) != 0) return 306;
+  if (offsetof(struct al_array_shapes, qualdim) != 68) return 307;
+  if (offsetof(struct al_array_shapes, pairs) != 88) return 308;
+  if (sizeof(al_bounds) != 68) return 309;
+  if (sizeof(al_qualdim) != 20) return 310;
+  if (sizeof(al_pair_arr) != 16) return 311;
+  if (_Alignof(struct al_shapes) != 4) return 312;
+  if (_Alignof(struct al_array_shapes) != 4) return 313;
+  return 0;
+}
+int32_t al_macro_value(void) { return (int32_t)AL_NESTED; }
+int32_t al_bounds_size(void) { return (int32_t)sizeof(al_bounds); }
+''')
+    lib = aldir / "liballib.so"
+    cc = run([CLANG, "-shared", "-fPIC", "-std=c23", "-I", aldir, src,
+              "-o", lib])
+    if cc.returncode != 0:
+        fail("compile alignof C library", cc)
+    obj = aldir / "allib.o"
+    cc_obj = run([CLANG, "-c", "-O2", "-fPIC", "-std=c23", "-I", aldir,
+                  src, "-o", obj])
+    if cc_obj.returncode != 0:
+        fail("compile alignof static C object", cc_obj)
+    static_lib = aldir / "liballib.a"
+    ar = run([AR, "rcs", static_lib, obj])
+    if ar.returncode != 0:
+        fail("archive alignof C library", ar)
+    binding = TMP / "allib.anlbind"
+    pb = bindgen(header, binding, link_name="allib",
+                 runtime_name=str(lib), binding_id="example.allib")
+    if pb.returncode != 0:
+        fail("bindgen alignof positive", pb)
+    text = binding.read_text()
+    expected = [
+        "(value av_bool 1)", "(value av_char 1)", "(value av_schar 1)",
+        "(value av_uchar 1)", "(value av_short 2)",
+        "(value av_ushort 2)", "(value av_int 4)", "(value av_signed 4)",
+        "(value av_signed_int 4)", "(value av_uint 4)",
+        "(value av_uint_int 4)", "(value av_long 8)",
+        "(value av_long_int 8)", "(value av_signed_long 8)",
+        "(value av_signed_long_int 8)", "(value av_ulong 8)",
+        "(value av_ulong_int 8)", "(value av_llong 8)",
+        "(value av_llong_int 8)", "(value av_signed_llong 8)",
+        "(value av_signed_llong_int 8)", "(value av_ullong 8)",
+        "(value av_ullong_int 8)", "(value av_float 4)",
+        "(value av_double 8)", "(value av_i32 4)", "(value av_u64 8)",
+        "(value av_size 8)", "(value av_ssize 8)",
+        "(value av_ptrdiff 8)", "(value av_user_td 4)",
+        "(value av_arr_td 8)", "(value av_wide_arr_td 8)",
+        "(value av_ptr 8)", "(value av_const_ptr 8)",
+        "(value av_ptr_const 8)", "(value av_pp 8)",
+        "(value av_voidptr 8)", "(value av_pair 4)",
+        "(value av_pair_td 4)", "(value av_wide 8)",
+        "(value av_union 8)", "(value av_nested 8)",
+        "(value av_arrfield 4)", "(value av_enum 4)",
+        "(value av_enum16 2)", "(value av_enum16_td 2)",
+        "(value av_arr 4)", "(value av_md 4)",
+        "(value av_ptr_arr 8)", "(value av_wide_arr 8)",
+        "(value av_expr 9)", "(value av_sub 7)", "(value av_tern 8)",
+        "(value av_macro 4)", "(value av_macro_expr 17)",
+        "(value av_macro_nested 25)", "(value av_nested_expr 4)",
+        "(value av_nested_ptr_arr 8)", "(value av_qual 4)",
+        "(value av_const_ptr_qual 8)",
+        "(field grid (array (array c-int 2) 2))",
+        "(field tail (array c-char 4))",
+        "(field bounds (array c-int 17))",
+        "(field qualdim (array c-int 5))",
+        "(field pairs (array c-int 4))",
+        "(layout-check (size 8) (align 4) (offset tag 0) "
+        "(offset value 4))",
+        "(layout-check (size 16) (align 8) (offset c 0) "
+        "(offset d 8))",
+        "(layout-check (size 24) (align 8) (offset c 0) "
+        "(offset w 8))",
+        "(layout-check (size 16) (align 4) (offset c 0) "
+        "(offset a 4))",
+        "(layout-check (size 28) (align 4) (offset pair 0) "
+        "(offset grid 8) (offset tail 24))",
+        "(layout-check (size 104) (align 4) (offset bounds 0) "
+        "(offset qualdim 68) (offset pairs 88))",
+    ]
+    for needle in expected:
+        if needle not in text:
+            fail(f"bindgen alignof output missing {needle!r}", extra=text)
+    if ("(layout-check (size 8) (align 8) (offset c 0) "
+            "(offset d 0))") not in text:
+        fail("bindgen alignof union layout missing", extra=text)
+    CHECK_COUNT += 1
+
+    app = TMP / "allib_app.anl"
+    app.write_text('''(anl 1 (module allib.app)
+  (fn main (params) (ret i32) (effects io alloc abort task)
+    (println (unsafe (call.extern example.allib al_layout_probe)))
+    (println (unsafe (call.extern example.allib al_enum_checks)))
+    (println (unsafe (call.extern example.allib al_shape_checks)))
+    (println (unsafe (call.extern example.allib al_macro_value)))
+    (println (unsafe (call.extern example.allib al_bounds_size)))
+    (return (const i32 0))))
+''')
+    expected_out = b"0\n0\n0\n25\n68\n"
+    chk = run([ANLANG, "ffi-check", ABI, binding, app])
+    if chk.returncode != 0 or b"ffi check ok:" not in chk.stdout:
+        fail("ffi-check generated alignof binding", chk)
+    ir = run([ANLANG, "ffi-run", ABI, binding, app])
+    if ir.returncode != 0 or ir.stderr or ir.stdout != expected_out + b"0\n":
+        fail("ffi-run generated alignof binding mismatch",
+             extra=f"stdout={ir.stdout!r}", proc=ir)
+    ll = TMP / "allib_app.ll"
+    em = run([ANLANG, "ffi-emit-llvm", ABI, binding, app, ll])
+    if em.returncode != 0 or em.stderr or not ll.exists():
+        fail("ffi-emit-llvm generated alignof binding", em)
+    exe = TMP / "allib_app.bin"
+    cc2 = run([CLANG, "-O2", ll, "-o", exe, f"-L{aldir}", "-lallib",
+               f"-Wl,-rpath,{aldir}", "-lm", "-ldl"])
+    if cc2.returncode != 0 or cc2.stderr:
+        fail("clang link generated alignof binding IR", cc2)
+    rn = subprocess.run([str(exe)], cwd=str(ROOT), env=clean_env(),
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        timeout=60)
+    if rn.returncode != 0 or rn.stderr or rn.stdout != expected_out:
+        fail("native generated alignof binding mismatch",
+             extra=f"stdout={rn.stdout!r} expected={expected_out!r}")
+    static_exe = TMP / "allib_app_static.bin"
+    cc_s = run([CLANG, "-O2", ll, static_lib, "-o", static_exe, "-lm",
+                "-ldl"])
+    if cc_s.returncode != 0 or cc_s.stderr:
+        fail("clang static link generated alignof binding IR", cc_s)
+    rns = subprocess.run([str(static_exe)], cwd=str(ROOT), env=clean_env(),
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         timeout=60)
+    if rns.returncode != 0 or rns.stderr or rns.stdout != expected_out:
+        fail("native static generated alignof binding mismatch",
+             extra=f"stdout={rns.stdout!r} expected={expected_out!r}")
+    CHECK_COUNT += 1
+
+    # Headers without _Alignof stay byte-identical to their literal-evaluated
+    # form (the main lexer and emitter are untouched).
+    plain_h = TMP / "alignof_free_plain.h"
+    plain_h.write_text(
+        "#define ALFREE_ARR 4\n"
+        "enum alfree_vals { alfree_a = 1 << 2, alfree_b = alfree_a + 1 };\n"
+        "typedef int alfree_arr[alfree_b - 1];\n"
+        "struct alfree_s { int data[alfree_b]; char tail[alfree_a]; };\n"
+        "int take_alfree(struct alfree_s s, alfree_arr a);\n")
+    literal_h = TMP / "alignof_free_literal.h"
+    literal_h.write_text(
+        "enum alfree_vals { alfree_a = 4, alfree_b = 5 };\n"
+        "typedef int alfree_arr[4];\n"
+        "struct alfree_s { int data[5]; char tail[4]; };\n"
+        "int take_alfree(struct alfree_s s, alfree_arr a);\n")
+    pb1 = bindgen(plain_h, None, binding_id="example.alfree")
+    pb2 = bindgen(literal_h, None, binding_id="example.alfree")
+    if pb1.returncode != 0 or pb2.returncode != 0:
+        fail("bindgen alignof-free stability positive",
+             pb1 if pb1.returncode else pb2)
+    if pb1.stdout != pb2.stdout:
+        fail("alignof-free header output changed vs literal header",
+             extra=pb1.stdout.decode())
+    CHECK_COUNT += 1
+
+    # Non-baseline targets reject _Alignof with a stable diagnostic.
+    nonbase_h = TMP / "alignof_nonbase.h"
+    nonbase_h.write_text("typedef int arr[_Alignof(long)];\nint f(int x);\n")
+    nonbase_out = TMP / "alignof_nonbase.anlbind"
+    pnb = bindgen(nonbase_h, nonbase_out, target="aarch64-unknown-linux-gnu")
+    if pnb.returncode != 1:
+        fail("bindgen alignof non-baseline: expected exit 1", pnb)
+    err = pnb.stderr.decode("utf-8", "replace")
+    if ("E_UNSUPPORTED" not in err or
+            "_Alignof requires the baseline x86-64 SysV target" not in err):
+        fail("bindgen alignof non-baseline: missing diagnostic", pnb)
+    if nonbase_out.exists():
+        fail("bindgen alignof non-baseline: wrote output on rejection")
+    NEG_COUNT += 1
+
+
+
 def expect_casts():
     global CHECK_COUNT, NEG_COUNT
     # Direct positive matrix: integer casts in enum values, macro bodies and
@@ -5798,6 +6221,101 @@ def expect_rejections():
         ("sizeof_invalid_scalar_combo",
          "enum e { a = sizeof(int char) };",
          "E_TYPE_INVALID", "invalid C type specifier combination"),
+        ("alignof_expr_ident",
+         "enum e { x = 1, a = _Alignof(x) };",
+         "E_UNSUPPORTED", "_Alignof of expressions is not supported"),
+        ("alignof_expr_number",
+         "enum e { a = _Alignof(1) };",
+         "E_UNSUPPORTED", "_Alignof of expressions is not supported"),
+        ("alignof_expr_arith",
+         "enum e { a = _Alignof(1 + 2) };",
+         "E_UNSUPPORTED", "_Alignof of expressions is not supported"),
+        ("alignof_expr_enum_constant",
+         "enum f { x = 1 }; enum e { a = _Alignof(x) };",
+         "E_UNSUPPORTED", "_Alignof of expressions is not supported"),
+        ("alignof_no_parens",
+         "enum e { a = _Alignof int };",
+         "E_UNSUPPORTED", "requires a parenthesized type name"),
+        ("alignof_no_parens_ident",
+         "enum e { x = 1, a = _Alignof x };",
+         "E_UNSUPPORTED", "requires a parenthesized type name"),
+        ("alignof_empty",
+         "enum e { a = _Alignof() };",
+         "FORMAT", "expected type name inside _Alignof"),
+        ("alignof_missing_close_paren",
+         "enum e { a = _Alignof(int };",
+         "FORMAT", "expected ')' after _Alignof type name"),
+        ("alignof_trailing_operator",
+         "enum e { a = _Alignof(int) + };",
+         "FORMAT", "expected integer constant expression"),
+        ("alignof_trailing_tokens",
+         "enum e { a = _Alignof(int) 3 };",
+         "FORMAT", "expected ',' or '}'"),
+        ("alignof_void",
+         "enum e { a = _Alignof(void) };",
+         "E_TYPE_INVALID", "invalid application of _Alignof to void type"),
+        ("alignof_incomplete_struct",
+         "struct missing; enum e { a = _Alignof(struct missing) };",
+         "E_UNSUPPORTED",
+         "incomplete struct 'missing' cannot be used with _Alignof"),
+        ("alignof_typedef_incomplete",
+         "struct missing; typedef struct missing missing_t; "
+         "enum e { a = _Alignof(missing_t) };",
+         "E_UNSUPPORTED",
+         "incomplete struct 'missing' cannot be used with _Alignof"),
+        ("alignof_unknown_struct",
+         "enum e { a = _Alignof(struct ghost) };",
+         "E_TYPE_INVALID", "unknown struct 'ghost' in _Alignof"),
+        ("alignof_unknown_union",
+         "enum e { a = _Alignof(union ghost) };",
+         "E_TYPE_INVALID", "unknown union 'ghost' in _Alignof"),
+        ("alignof_unknown_enum",
+         "enum e { a = _Alignof(enum ghost) };",
+         "E_TYPE_INVALID", "unknown enum 'ghost' in _Alignof"),
+        ("alignof_unknown_type",
+         "enum e { a = _Alignof(unknown_t) };",
+         "E_UNSUPPORTED", "_Alignof of expressions is not supported"),
+        ("alignof_tag_kind_mismatch",
+         "struct s { int x; }; enum e { a = _Alignof(union s) };",
+         "E_TYPE_INVALID", "tag 's' is not a union in _Alignof"),
+        ("alignof_function_type",
+         "enum e { a = _Alignof(int(void)) };",
+         "E_UNSUPPORTED", "unsupported _Alignof type form"),
+        ("alignof_function_pointer",
+         "enum e { a = _Alignof(int (*)(void)) };",
+         "E_UNSUPPORTED", "unsupported _Alignof type form"),
+        ("alignof_pointer_to_array",
+         "enum e { a = _Alignof(int (*)[3]) };",
+         "E_UNSUPPORTED", "unsupported _Alignof type form"),
+        ("alignof_typedef_function_pointer",
+         "typedef int (*cb_t)(int); enum e { a = _Alignof(cb_t) };",
+         "E_UNSUPPORTED", "unsupported _Alignof type form"),
+        ("alignof_restrict_qualifier",
+         "enum e { a = _Alignof(restrict int) };",
+         "E_UNSUPPORTED", "qualifier 'restrict' is not supported"),
+        ("alignof_pointer_restrict_qualifier",
+         "enum e { a = _Alignof(int *restrict) };",
+         "E_UNSUPPORTED", "pointer qualifier 'restrict' is not supported"),
+        ("alignof_long_double",
+         "enum e { a = _Alignof(long double) };",
+         "E_UNSUPPORTED", "long double is not supported"),
+        ("alignof_invalid_scalar_combo",
+         "enum e { a = _Alignof(int char) };",
+         "E_TYPE_INVALID", "invalid C type specifier combination"),
+        ("alignof_zero_array",
+         "enum e { a = _Alignof(int[0]) };",
+         "E_UNSUPPORTED", "zero-length array types are not supported"),
+        ("alignof_negative_array",
+         "enum e { a = _Alignof(int[-1]) };",
+         "E_UNSUPPORTED",
+         "array length must be a positive integer constant in bindgen"),
+        ("alignof_incomplete_array",
+         "enum e { a = _Alignof(int[]) };",
+         "E_UNSUPPORTED",
+         "incomplete array type cannot be used with _Alignof"),
+        ("alignof_overflow_array",
+         "enum e { a = _Alignof(int[4611686018427387904]) };",
+         "E_TYPE_INVALID", "_Alignof type size overflows"),
         ("cond_elif_sizeof",
          "#if 0\n#elif sizeof(int) == 4\n#endif\nint f(void);",
          "E_UNSUPPORTED", "sizeof is not supported"),
@@ -6160,6 +6678,16 @@ def expect_rejections():
          "E_TYPE_INVALID", "integer division overflow in constant expression"),
         ("cond_if_sizeof", "#if sizeof(int) == 4\n#endif\nint f(void);",
          "E_UNSUPPORTED", "sizeof is not supported"),
+        ("cond_if_alignof",
+         "#if _Alignof(int) == 4\n#endif\nint f(void);",
+         "E_UNSUPPORTED", "_Alignof is not supported"),
+        ("cond_elif_alignof",
+         "#if 0\n#elif _Alignof(int) == 4\n#endif\nint f(void);",
+         "E_UNSUPPORTED", "_Alignof is not supported"),
+        ("cond_if_macro_body_alignof",
+         "#define ALIGN_M _Alignof(int)\n#if ALIGN_M\n#endif\n"
+         "int f(void);",
+         "E_UNSUPPORTED", "_Alignof is not supported"),
         ("cond_if_cast", "#if (int)3\n#endif\nint f(void);",
          "E_UNSUPPORTED", "casts are not supported"),
         ("cond_if_cast_alias", "#if (uint32_t)3\n#endif\nint f(void);",
@@ -6463,6 +6991,7 @@ try:
     expect_integer_macros()
     expect_function_like_macros()
     expect_sizeof()
+    expect_alignof()
     expect_casts()
     expect_conditionals()
     expect_static_asserts()

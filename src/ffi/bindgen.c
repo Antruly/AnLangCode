@@ -4330,16 +4330,15 @@ static bool bg_cexpr_tok_is_type_start(const bg_cexpr_tok *t,
   return bg_find_typedef(p, t->text, t->len) != NULL;
 }
 
-static bool bg_cexpr_sizeof_type_layout(bg_cexpr_ctx *ctx,
-                                        const bg_type *type, size_t start,
-                                        size_t end, size_t *size,
-                                        size_t *align) {
+static bool bg_cexpr_typeop_layout(bg_cexpr_ctx *ctx, const bg_type *type,
+                                   size_t start, size_t end, const char *op,
+                                   size_t *size, size_t *align) {
   switch (type->kind) {
     case BG_TYPE_SCALAR: {
       const bg_scalar_info *info = bg_scalar_lookup(type->name);
       if (info == NULL) {
         return bg_cexpr_fail(ctx, start, end, ANL_DIAG_TYPE_INVALID,
-                             "invalid scalar type in sizeof");
+                             "invalid scalar type in %s", op);
       }
       *size = info->size;
       *align = info->align;
@@ -4353,13 +4352,13 @@ static bool bg_cexpr_sizeof_type_layout(bg_cexpr_ctx *ctx,
       bg_named *entry = type->named;
       if (entry == NULL) {
         return bg_cexpr_fail(ctx, start, end, ANL_DIAG_TYPE_INVALID,
-                             "unknown named type in sizeof");
+                             "unknown named type in %s", op);
       }
       if (entry->state != BG_NAMED_COMPLETE || !entry->layout_ok) {
         return bg_cexpr_fail(
             ctx, start, end, ANL_DIAG_UNSUPPORTED,
-            "incomplete %s '%s' cannot be used with sizeof in bindgen",
-            bg_kind_name(entry->kind), bg_named_label(entry));
+            "incomplete %s '%s' cannot be used with %s in bindgen",
+            bg_kind_name(entry->kind), bg_named_label(entry), op);
       }
       *size = entry->size;
       *align = entry->align;
@@ -4373,22 +4372,22 @@ static bool bg_cexpr_sizeof_type_layout(bg_cexpr_ctx *ctx,
       if (type->inner == NULL || type->array_unspecified ||
           type->array_len == 0u) {
         return bg_cexpr_fail(ctx, start, end, ANL_DIAG_UNSUPPORTED,
-                             "incomplete array type cannot be used with sizeof "
-                             "in bindgen");
+                             "incomplete array type cannot be used with %s "
+                             "in bindgen", op);
       }
       size_t elem_size = 0;
       size_t elem_align = 0;
-      if (!bg_cexpr_sizeof_type_layout(ctx, type->inner, start, end,
-                                       &elem_size, &elem_align)) {
+      if (!bg_cexpr_typeop_layout(ctx, type->inner, start, end, op,
+                                  &elem_size, &elem_align)) {
         return false;
       }
       if (elem_size == 0u || elem_align == 0u) {
         return bg_cexpr_fail(ctx, start, end, ANL_DIAG_TYPE_INVALID,
-                             "invalid array element type in sizeof");
+                             "invalid array element type in %s", op);
       }
       if (elem_size > SIZE_MAX / type->array_len) {
         return bg_cexpr_fail(ctx, start, end, ANL_DIAG_TYPE_INVALID,
-                             "sizeof type size overflows in bindgen");
+                             "%s type size overflows in bindgen", op);
       }
       *size = elem_size * type->array_len;
       *align = elem_align;
@@ -4398,26 +4397,30 @@ static bool bg_cexpr_sizeof_type_layout(bg_cexpr_ctx *ctx,
       break;
   }
   return bg_cexpr_fail(ctx, start, end, ANL_DIAG_UNSUPPORTED,
-                       "unsupported sizeof type form in bindgen");
+                       "unsupported %s type form in bindgen", op);
 }
 
-/* Parses `sizeof ( TYPE )` with a bounded C type-name subset. Only valid in
- * integer constant expressions outside conditional directives; the type
- * grammar mirrors bg_parse_type_spec_impl/bg_parse_declarator for scalars,
- * typedefs, complete named tags, pointers and fixed arrays while rejecting
- * expressions, abstract declarator forms, void, incomplete types and overflow. */
-static bool bg_cexpr_parse_sizeof(bg_cexpr_ctx *ctx, bg_cval *out) {
+/* Parses `sizeof ( TYPE )` or `_Alignof ( TYPE )` with a bounded C type-name
+ * subset. Only valid in integer constant expressions outside conditional
+ * directives; the type grammar mirrors bg_parse_type_spec_impl/
+ * bg_parse_declarator for scalars, typedefs, complete named tags, pointers
+ * and fixed arrays while rejecting expressions, abstract declarator forms,
+ * void, incomplete types and overflow. sizeof yields the type size; _Alignof
+ * yields the type alignment while validating the same type and array sizes. */
+static bool bg_cexpr_parse_typeop(bg_cexpr_ctx *ctx, bg_cval *out,
+                                  bool alignof_op) {
+  const char *op = alignof_op ? "_Alignof" : "sizeof";
   bg_parser *p = ctx->p;
-  const size_t sizeof_start = ctx->tok.start;
-  const size_t sizeof_end = ctx->tok.end;
+  const size_t op_start = ctx->tok.start;
+  const size_t op_end = ctx->tok.end;
   if (!p->baseline_abi) {
     return bg_cexpr_fail(
-        ctx, sizeof_start, sizeof_end, ANL_DIAG_UNSUPPORTED,
-        "sizeof requires the baseline x86-64 SysV target");
+        ctx, op_start, op_end, ANL_DIAG_UNSUPPORTED,
+        "%s requires the baseline x86-64 SysV target", op);
   }
   if (ctx->depth >= BG_CEXPR_MAX_DEPTH) {
     return bg_cexpr_fail(
-        ctx, sizeof_start, sizeof_end, ANL_DIAG_FORMAT,
+        ctx, op_start, op_end, ANL_DIAG_FORMAT,
         "constant expression nesting exceeds limit of %u in %s",
         (unsigned)BG_CEXPR_MAX_DEPTH, ctx->context);
   }
@@ -4427,9 +4430,9 @@ static bool bg_cexpr_parse_sizeof(bg_cexpr_ctx *ctx, bg_cval *out) {
   }
   if (!bg_cexpr_punct_is(&ctx->tok, '(')) {
     return bg_cexpr_fail(
-        ctx, sizeof_start, sizeof_end, ANL_DIAG_UNSUPPORTED,
-        "sizeof requires a parenthesized type name in bindgen constant "
-        "expressions");
+        ctx, op_start, op_end, ANL_DIAG_UNSUPPORTED,
+        "%s requires a parenthesized type name in bindgen constant "
+        "expressions", op);
   }
   const size_t open_start = ctx->tok.start;
   if (!bg_cexpr_lex(ctx)) {
@@ -4437,13 +4440,13 @@ static bool bg_cexpr_parse_sizeof(bg_cexpr_ctx *ctx, bg_cval *out) {
   }
   if (ctx->tok.kind == CE_TOK_EOF || bg_cexpr_punct_is(&ctx->tok, ')')) {
     return bg_cexpr_fail(ctx, open_start, ctx->tok.end, ANL_DIAG_FORMAT,
-                         "expected type name inside sizeof");
+                         "expected type name inside %s", op);
   }
   if (!bg_cexpr_tok_is_type_start(&ctx->tok, p)) {
     return bg_cexpr_fail(
         ctx, ctx->tok.start, ctx->tok.end, ANL_DIAG_UNSUPPORTED,
-        "sizeof of expressions is not supported in bindgen constant "
-        "expressions");
+        "%s of expressions is not supported in bindgen constant "
+        "expressions", op);
   }
   const size_t type_start = ctx->tok.start;
 
@@ -4510,12 +4513,12 @@ static bool bg_cexpr_parse_sizeof(bg_cexpr_ctx *ctx, bg_cval *out) {
       if (bg_cexpr_punct_is(&ctx->tok, '{')) {
         return bg_cexpr_fail(ctx, kw_start, ctx->tok.end,
                              ANL_DIAG_UNSUPPORTED,
-                             "unsupported sizeof type form in bindgen");
+                             "unsupported %s type form in bindgen", op);
       }
       if (ctx->tok.kind != CE_TOK_IDENT) {
         return bg_cexpr_fail(ctx, kw_start, kw_end, ANL_DIAG_FORMAT,
-                             "expected %s tag name in sizeof",
-                             bg_kind_name(kind));
+                             "expected %s tag name in %s",
+                             bg_kind_name(kind), op);
       }
       const bg_cexpr_tok tag_tok = ctx->tok;
       if (!bg_cexpr_lex(ctx)) {
@@ -4524,21 +4527,21 @@ static bool bg_cexpr_parse_sizeof(bg_cexpr_ctx *ctx, bg_cval *out) {
       if (bg_cexpr_punct_is(&ctx->tok, '{')) {
         return bg_cexpr_fail(ctx, tag_tok.start, ctx->tok.end,
                              ANL_DIAG_UNSUPPORTED,
-                             "unsupported sizeof type form in bindgen");
+                             "unsupported %s type form in bindgen", op);
       }
       bg_named *entry = bg_find_tag(p, tag_tok.text, tag_tok.len);
       if (entry == NULL) {
         return bg_cexpr_fail(ctx, tag_tok.start, tag_tok.end,
                              ANL_DIAG_TYPE_INVALID,
-                             "unknown %s '%.*s' in sizeof", bg_kind_name(kind),
-                             (int)tag_tok.len, tag_tok.text);
+                             "unknown %s '%.*s' in %s", bg_kind_name(kind),
+                             (int)tag_tok.len, tag_tok.text, op);
       }
       if (entry->kind != kind) {
         return bg_cexpr_fail(ctx, tag_tok.start, tag_tok.end,
                              ANL_DIAG_TYPE_INVALID,
-                             "tag '%.*s' is not a %s in sizeof",
+                             "tag '%.*s' is not a %s in %s",
                              (int)tag_tok.len, tag_tok.text,
-                             bg_kind_name(kind));
+                             bg_kind_name(kind), op);
       }
       memset(&special, 0, sizeof special);
       special.kind = BG_TYPE_NAMED;
@@ -4702,11 +4705,11 @@ static bool bg_cexpr_parse_sizeof(bg_cexpr_ctx *ctx, bg_cval *out) {
     if (ctx->tok.kind == CE_TOK_IDENT) {
       return bg_cexpr_fail(
           ctx, ctx->tok.start, ctx->tok.end, ANL_DIAG_UNSUPPORTED,
-          "unsupported or undeclared C type '%.*s' in sizeof",
-          (int)ctx->tok.len, ctx->tok.text);
+          "unsupported or undeclared C type '%.*s' in %s",
+          (int)ctx->tok.len, ctx->tok.text, op);
     }
     return bg_cexpr_fail(ctx, open_start, ctx->tok.end, ANL_DIAG_FORMAT,
-                         "expected type name inside sizeof");
+                         "expected type name inside %s", op);
   }
   bg_type base;
   memset(&base, 0, sizeof base);
@@ -4821,11 +4824,10 @@ static bool bg_cexpr_parse_sizeof(bg_cexpr_ctx *ctx, bg_cval *out) {
 
   size_t base_size = 0;
   size_t base_align = 0;
-  if (!bg_cexpr_sizeof_type_layout(ctx, &base, type_start, ctx->tok.start,
-                                   &base_size, &base_align)) {
+  if (!bg_cexpr_typeop_layout(ctx, &base, type_start, ctx->tok.start, op,
+                              &base_size, &base_align)) {
     return false;
   }
-  (void)base_align;
   const bool base_is_void = base.kind == BG_TYPE_VOID;
 
   bool has_pointer = false;
@@ -4858,15 +4860,17 @@ static bool bg_cexpr_parse_sizeof(bg_cexpr_ctx *ctx, bg_cval *out) {
   if (bg_cexpr_punct_is(&ctx->tok, '(')) {
     return bg_cexpr_fail(ctx, ctx->tok.start, ctx->tok.end,
                          ANL_DIAG_UNSUPPORTED,
-                         "unsupported sizeof type form in bindgen");
+                         "unsupported %s type form in bindgen", op);
   }
   size_t cur_size = base_size;
+  size_t cur_align = base_align;
   if (has_pointer) {
     cur_size = 8u;
+    cur_align = 8u;
   } else if (base_is_void) {
     return bg_cexpr_fail(ctx, type_start, ctx->tok.start,
                          ANL_DIAG_TYPE_INVALID,
-                         "invalid application of sizeof to void type");
+                         "invalid application of %s to void type", op);
   }
   while (bg_cexpr_punct_is(&ctx->tok, '[')) {
     const size_t open_bracket = ctx->tok.start;
@@ -4876,11 +4880,11 @@ static bool bg_cexpr_parse_sizeof(bg_cexpr_ctx *ctx, bg_cval *out) {
     if (bg_cexpr_punct_is(&ctx->tok, ']')) {
       return bg_cexpr_fail(
           ctx, open_bracket, ctx->tok.end, ANL_DIAG_UNSUPPORTED,
-          "incomplete array type cannot be used with sizeof in bindgen");
+          "incomplete array type cannot be used with %s in bindgen", op);
     }
     if (ctx->tok.kind == CE_TOK_EOF) {
       return bg_cexpr_fail(ctx, open_bracket, ctx->tok.end, ANL_DIAG_FORMAT,
-                           "unterminated sizeof array type in bindgen");
+                           "unterminated %s array type in bindgen", op);
     }
     if (ctx->depth >= BG_CEXPR_MAX_DEPTH) {
       return bg_cexpr_fail(
@@ -4899,7 +4903,7 @@ static bool bg_cexpr_parse_sizeof(bg_cexpr_ctx *ctx, bg_cval *out) {
     ctx->depth -= 1u;
     if (!bg_cexpr_punct_is(&ctx->tok, ']')) {
       return bg_cexpr_fail(ctx, open_bracket, ctx->tok.end, ANL_DIAG_FORMAT,
-                           "expected ']' in sizeof array type in bindgen");
+                           "expected ']' in %s array type in bindgen", op);
     }
     const size_t close_bracket = ctx->tok.end;
     if (!bg_cexpr_lex(ctx)) {
@@ -4925,19 +4929,19 @@ static bool bg_cexpr_parse_sizeof(bg_cexpr_ctx *ctx, bg_cval *out) {
     if (cur_size == 0u || cur_size > SIZE_MAX / len) {
       return bg_cexpr_fail(ctx, open_bracket, close_bracket,
                            ANL_DIAG_TYPE_INVALID,
-                           "sizeof type size overflows in bindgen");
+                           "%s type size overflows in bindgen", op);
     }
     cur_size *= len;
   }
   if (!bg_cexpr_punct_is(&ctx->tok, ')')) {
     return bg_cexpr_fail(ctx, open_start, ctx->tok.end, ANL_DIAG_FORMAT,
-                         "expected ')' after sizeof type name in bindgen");
+                         "expected ')' after %s type name in bindgen", op);
   }
   if (!bg_cexpr_lex(ctx)) {
     return false;
   }
   ctx->depth -= 1u;
-  out->bits = (uint64_t)cur_size;
+  out->bits = (uint64_t)(alignof_op ? cur_align : cur_size);
   out->unsig = true;
   return true;
 }
@@ -5509,7 +5513,15 @@ static bool bg_cexpr_parse_primary(bg_cexpr_ctx *ctx, bg_cval *out) {
                                "sizeof is not supported in bindgen constant "
                                "expressions");
         }
-        return bg_cexpr_parse_sizeof(ctx, out);
+        return bg_cexpr_parse_typeop(ctx, out, false);
+      }
+      if (bg_cexpr_tok_is_name(tok, "_Alignof")) {
+        if (ctx->pp_if) {
+          return bg_cexpr_fail(ctx, tok->start, tok->end, ANL_DIAG_UNSUPPORTED,
+                               "_Alignof is not supported in bindgen constant "
+                               "expressions");
+        }
+        return bg_cexpr_parse_typeop(ctx, out, true);
       }
       if (ctx->pp_if && bg_cexpr_tok_is_name(tok, "defined")) {
         if (!bg_cexpr_lex(ctx)) {

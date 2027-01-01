@@ -11,6 +11,35 @@ conventional commit subjects.
 
 ### Added
 
+- Support C11 `_Alignof(TYPE)` in bindgen constant expressions
+  (`src/ffi/bindgen.c`, `include/anlangc/bindgen.h`, `tests/bindgen_smoke.py`,
+  `docs/C_FFI.md`, `docs/ANLBIND_FORMAT.md`, `make bindgen-test` /
+  `BINDGEN_OK`). `anlangc bindgen` now evaluates `_Alignof ( TYPE )` in enum
+  member initializers, fixed array lengths, object-like integer macro bodies
+  evaluated there, and file-scope `_Static_assert`/`static_assert`
+  conditions on the baseline `x86_64-unknown-linux-gnu`/`sysv-amd64-v1`
+  target: scalars and legal keyword combinations with `const`/`volatile`,
+  built-in aliases and scalar/pointer/array/aggregate/enum typedefs, complete
+  named `struct`/`union`/`enum` tags or typedefs, arbitrary-depth pointers
+  (including `void *`), and fixed/multidimensional arrays (length via the
+  same bounded constant evaluator) yield their x86-64 SysV alignment as an
+  unsigned 64-bit value that composes with existing arithmetic, ternary,
+  enum range checks and `_Static_assert`. Other `_Alignof` forms outside
+  that subset are rejected with stable diagnostics (`E_UNSUPPORTED`
+  `_Alignof requires the baseline x86-64 SysV target`, `_Alignof is not
+  supported in bindgen constant expressions` inside `#if`/`#elif` including
+  macro bodies evaluated there, `_Alignof of expressions is not supported
+  in bindgen constant expressions`, missing parentheses, `void`,
+  unknown/incomplete/opaque types, function/function-pointer/pointer-to-array
+  declarators, `restrict`, zero/negative/overflowing array lengths, empty or
+  malformed forms). Headers without `_Alignof` keep byte-identical output
+  (main lexer untouched). `tests/bindgen_smoke.py` adds a full scalar/
+  typedef/pointer/aggregate/enum/array/qualifier/macro/`_Static_assert`
+  positive matrix, a real clang-compiled `_Alignof` C library with C-side
+  `_Alignof` comparisons and dynamic/static two-backend parity, byte-stability
+  checks, non-baseline rejection, and the full negative matrix; docs,
+  skills, header comments and docs-drift assertions are synchronized.
+
 - Support variadic C function prototypes in bindgen (`src/ffi/bindgen.c`,
   `include/anlangc/bindgen.h`, `tests/bindgen_smoke.py`,
   `docs/ANLBIND_FORMAT.md`, `docs/C_FFI.md`, `make bindgen-test` /
