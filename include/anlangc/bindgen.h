@@ -41,8 +41,19 @@ typedef struct anl_bindgen_options {
  * definitions are rejected with diagnostics. Quoted local `#include "..."`
  * directives are resolved relative to the including header (when
  * `source_path` is provided), expanded once per canonical file identity, and
- * inlined before parsing; system includes and all macro/conditional
- * directives are still skipped without expansion.
+ * inlined before parsing; system `#include <...>` directives are still
+ * skipped without resolution. Header preprocessing also supports bounded
+ * conditional compilation (`#if`/`#ifdef`/`#ifndef`/`#elif`/`#elifdef`/
+ * `#elifndef`/`#else`/`#endif` with `defined NAME`/`defined(NAME)`, undefined
+ * identifiers yielding 0, and inactive branches skipped) and object-like
+ * integer `#define NAME BODY` / `#undef NAME` macros; these resolve only
+ * inside the bounded integer constant-expression evaluator for enum member
+ * values, fixed array lengths and `#if`/`#elif` conditions, never as
+ * declaration/type token
+ * substitution. `sizeof(TYPE)` is evaluated only in enum/array constant
+ * expressions on the baseline x86-64 SysV target (not in conditionals).
+ * General macro expansion, function-like macros and system headers remain
+ * unsupported.
  */
 anl_status anl_bindgen_header(anl_arena *arena, const char *source,
                               size_t length,
