@@ -538,14 +538,25 @@ def build_source_cases():
         " (let r (with-borrow-mut x b (do (write x (const u32 2))"
         " (deref b)))) (return r)))\n    (drop f)"),
         code="E_LOAN_CONFLICT")
-    add("nested_borrow_mut_capture", main_module(
-        "nested_borrow_mut_capture",
+    add("nested_inner_capture_by_outer", main_module(
+        "nested_inner_capture_by_outer",
+        "(let f (closure (params) (ret u32) (effects alloc)"
+        " (captures (borrow-mut x))"
+        " (let g (closure (params) (ret u32) (effects)"
+        " (captures (borrow-mut x)) (return (deref x))))"
+        " (let h (closure (params) (ret u32) (effects)"
+        " (captures (move g)) (return (call.fn g))))"
+        " (let v (call.fn h)) (drop h) (return v)))"
+        "\n    (drop f)"),
+        code="E_UNSUPPORTED")
+    add("nested_inner_missing_alloc", main_module(
+        "nested_inner_missing_alloc",
         "(let f (closure (params) (ret u32) (effects)"
         " (captures (borrow-mut x))"
         " (let g (closure (params) (ret u32) (effects)"
         " (captures (borrow-mut x)) (return (deref x))))"
         " (drop g) (return (deref x))))\n    (drop f)"),
-        code="E_UNSUPPORTED")
+        code="E_EFFECT_MISMATCH")
     add("move_out_return", main_module(
         "move_out_return",
         "(let f (closure (params) (ret S) (effects) (captures (move s))"

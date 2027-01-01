@@ -567,6 +567,32 @@ def test_positive_aggregate():
     (return (add a (add b x)))))
 ''', expected_ret=114)
 
+    # S3b-f: inner (borrow-mut x) closure constructed inside an outer lift
+    # body, stored in a local struct, called, dropped with the aggregate, and
+    # the outer source becomes reusable before the outer closure returns.
+    check_positive_dual("nested_inner_aggregate", r'''(anl 1
+  (module smoke.bma_nested_inner)
+  (type struct Holder
+    (field f (closure (regions r) (params) (ret u32) (effects)
+                      (captures (borrow-mut r u32)))))
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects alloc) (captures (borrow-mut x))
+              (let g (closure (params) (ret u32) (effects)
+                        (captures (borrow-mut x))
+                        (write x (add (deref x) (const u32 5)))
+                        (return (deref x))))
+              (let h (make Holder (field f g)))
+              (let v (call.fn (get h f)))
+              (drop h)
+              (write x (add (deref x) (const u32 1)))
+              (return (deref x))))
+    (let r (call.fn f))
+    (drop f)
+    (set x (const u32 100))
+    (return (add r x))))
+''', expected_ret=107)
+
     # Import rewrite: imported module constructs/calls/drops aggregate-held
     # borrow-mut closures and extracts/configures sources.
     d = TMP / "import_case"
@@ -920,16 +946,47 @@ def test_negative_aggregate():
 ''', "E_UNSUPPORTED", "TYPE",
        "extracting borrow-mut closures from slice expressions is not supported in this version")
 
-    expect_reject("nested_inner_lift_capture", r'''(anl 1
-  (module smoke.bma_neg_nested_inner)
+    expect_reject("nested_inner_source_conflict", r'''(anl 1
+  (module smoke.bma_neg_nested_inner_src)
   (fn main (params) (ret u32) (effects alloc)
     (let x (const u32 1))
-    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+    (let f (closure (params) (ret u32) (effects alloc) (captures (borrow-mut x))
               (let g (closure (params) (ret u32) (effects)
                         (captures (borrow-mut x))
                         (return (deref x))))
+              (let y (deref x))
               (drop g)
-              (return (deref x))))
+              (return y)))
+    (drop f)
+    (return (const u32 0))))
+''', "E_LOAN_CONFLICT", "V5", "place conflicts with an active loan")
+
+    expect_reject("nested_inner_return_escape", r'''(anl 1
+  (module smoke.bma_neg_nested_inner_escape)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects alloc) (captures (borrow-mut x))
+              (let g (closure (params) (ret u32) (effects)
+                        (captures (borrow-mut x))
+                        (return (deref x))))
+              (return g)))
+    (drop f)
+    (return (const u32 0))))
+''', "E_REGION_ESCAPE", "REGION", "closure escapes captured region r0")
+
+    expect_reject("nested_inner_capture_by_outer_value", r'''(anl 1
+  (module smoke.bma_neg_nested_inner_outer)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects alloc) (captures (borrow-mut x))
+              (let g (closure (params) (ret u32) (effects)
+                        (captures (borrow-mut x))
+                        (return (deref x))))
+              (let h (closure (params) (ret u32) (effects alloc) (captures (move g))
+                        (return (call.fn g))))
+              (let v (call.fn h))
+              (drop h)
+              (return v)))
     (drop f)
     (return (const u32 0))))
 ''', "E_UNSUPPORTED", "TYPE",

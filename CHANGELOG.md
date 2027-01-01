@@ -11,6 +11,33 @@ conventional commit subjects.
 
 ### Added
 
+- Nested inner mutable-borrow closure S3b-f slice
+  (`docs/CLOSURES.md`, `make closures-borrow-mut-inner-test` /
+  `tests/closures_borrow_mut_inner_smoke.py`, marker
+  `CLOSURES_BORROW_MUT_INNER_OK`): an outer `(borrow-mut x)` closure can now
+  construct a nested inner closure with `(captures (borrow-mut x))` inside its
+  lift body. The inner capture lowers to
+  `(capture.env (borrow-mut r (deref %outer_ref)))` (Core `capture.env` loan
+  operands now accept `(deref %TEMP)`), creating a temporary exclusive
+  reborrow loan keyed to the outer reference temp that transfers through
+  `cap_loans`/`local_caps`/`temp_caps` and ends when the inner closure is
+  dropped, consumed by a synchronous call, or dropped with a local aggregate.
+  Inner closures can be called repeatedly, moved to locals, stored in local
+  structs/enums, passed across synchronous functions and imported modules with
+  interpreter/LLVM parity and no runtime region/loan instructions or ABI/alias
+  attribute changes. While the inner closure is live, reads/writes/reborrows/
+  value moves/drops of the outer source report `E_LOAN_CONFLICT`; returning
+  the inner closure (directly or in an aggregate) reports `E_REGION_ESCAPE`;
+  capturing the inner closure by an enclosing closure (move/borrow/value),
+  storing it into an owned outer capture slot via `set`, constructing it from
+  non-borrow-mut/shared/copy/move or outer-parameter sources, and shared
+  borrows of an outer borrow-mut source are rejected with the stable nested
+  capture diagnostic; use-after-drop/double-drop/use-after-move/unconsumed and
+  missing outer `alloc` keep `E_INIT_READ`/`E_UNCONSUMED_VALUE`/
+  `E_EFFECT_MISMATCH`. The S3b-a, aggregate and nested gates upgrade their old
+  inner nested rejection negatives to dual-backend positives and add fresh
+  negatives, the nested command matrix locks a new inner-captured-by-outer
+  rejection, and docs/CI/check_sync/docs-drift/skill entries are synced.
 - Local aggregate storage of mutable-borrow closure S3b-e slice
   (`docs/CLOSURES.md`, `make closures-borrow-mut-aggregate-test` /
   `tests/closures_borrow_mut_aggregate_smoke.py`, marker

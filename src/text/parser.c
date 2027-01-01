@@ -3764,7 +3764,15 @@ static bool validate_op(anl_core_parser *p, const anl_sexpr *form,
                                  "invalid closure capture region");
       }
       const anl_sexpr *place = cap->as.list.items[want - 1u];
-      if (!is_place_local_atom(place)) {
+      const bool is_loan_cap =
+          atom_is(cap->as.list.items[0], "borrow") ||
+          atom_is(cap->as.list.items[0], "borrow-mut");
+      const bool deref_temp =
+          is_loan_cap && is_list(place) && place->as.list.len == 2u &&
+          is_atom(place->as.list.items[0]) &&
+          atom_is(place->as.list.items[0], "deref") &&
+          is_temp_atom(place->as.list.items[1]);
+      if (!is_place_local_atom(place) && !deref_temp) {
         return core_fail_at_code(p, place, ANL_DIAG_TYPE_INVALID, "TYPE",
                                  "capture.env requires a local place operand");
       }

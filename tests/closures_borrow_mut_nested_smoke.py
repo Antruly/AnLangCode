@@ -518,6 +518,28 @@ def test_positive_nested():
     POS += 1
 
 
+    # S3b-f: inner (borrow-mut x) closure constructed and used inside the
+    # outer lift body; dropping it releases the temporary exclusive loan.
+    check_positive_dual("inner_lift_construct_call_drop", '''(anl 1
+  (module smoke.bdn_inner_pos)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects alloc) (captures (borrow-mut x))
+              (let g (closure (params) (ret u32) (effects)
+                        (captures (borrow-mut x))
+                        (write x (add (deref x) (const u32 4)))
+                        (return (deref x))))
+              (let a (call.fn g))
+              (drop g)
+              (write x (add (deref x) (const u32 2)))
+              (return (deref x))))
+    (let r (call.fn f))
+    (drop f)
+    (set x (const u32 100))
+    (return (add r x))))
+''', expected_ret=107)
+
+
 def test_positive_core():
     global POS
     ns = '''(anlir 1
@@ -616,16 +638,47 @@ def test_negative_nested():
     nested_msg = ("nested closure captures of borrow-mut closures are not "
                   "supported in this version")
 
-    expect_reject("nested_capture_inner", '''(anl 1
-  (module smoke.bdn_neg_inner)
+    expect_reject("nested_inner_source_conflict", '''(anl 1
+  (module smoke.bdn_neg_inner_conflict)
   (fn main (params) (ret u32) (effects alloc)
     (let x (const u32 1))
-    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+    (let f (closure (params) (ret u32) (effects alloc) (captures (borrow-mut x))
               (let g (closure (params) (ret u32) (effects)
                         (captures (borrow-mut x))
                         (return (deref x))))
+              (let y (deref x))
               (drop g)
-              (return (deref x))))
+              (return y)))
+    (drop f)
+    (return (const u32 0))))
+''', "E_LOAN_CONFLICT", "V5", "place conflicts with an active loan")
+
+    expect_reject("nested_inner_return_escape", '''(anl 1
+  (module smoke.bdn_neg_inner_escape)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects alloc) (captures (borrow-mut x))
+              (let g (closure (params) (ret u32) (effects)
+                        (captures (borrow-mut x))
+                        (return (deref x))))
+              (return g)))
+    (drop f)
+    (return (const u32 0))))
+''', "E_REGION_ESCAPE", "REGION", "closure escapes captured region r0")
+
+    expect_reject("nested_inner_capture_by_outer_move", '''(anl 1
+  (module smoke.bdn_neg_inner_outer)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects alloc) (captures (borrow-mut x))
+              (let g (closure (params) (ret u32) (effects)
+                        (captures (borrow-mut x))
+                        (return (deref x))))
+              (let h (closure (params) (ret u32) (effects alloc) (captures (move g))
+                        (return (call.fn g))))
+              (let v (call.fn h))
+              (drop h)
+              (return v)))
     (drop f)
     (return (const u32 0))))
 ''', "E_UNSUPPORTED", "TYPE", nested_msg)
@@ -1027,12 +1080,15 @@ def test_negative_nested():
   (module smoke.bdn_neg_matrix)
   (fn main (params) (ret u32) (effects alloc)
     (let x (const u32 1))
-    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+    (let f (closure (params) (ret u32) (effects alloc) (captures (borrow-mut x))
               (let g (closure (params) (ret u32) (effects)
                         (captures (borrow-mut x))
                         (return (deref x))))
-              (drop g)
-              (return (deref x))))
+              (let h (closure (params) (ret u32) (effects alloc) (captures (move g))
+                        (return (call.fn g))))
+              (let v (call.fn h))
+              (drop h)
+              (return v)))
     (drop f)
     (return (const u32 0))))
 ''')

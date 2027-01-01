@@ -427,6 +427,26 @@ def test_positive_borrow_mut():
     (return (add r x))))
 ''', expected_ret=14)
 
+    # S3b-f: construct and call a nested inner (borrow-mut x) closure inside
+    # the lift body of the outer (borrow-mut x) closure, drop it, reuse x.
+    check_positive_dual("nested_inner_capture", '''(anl 1
+  (module smoke.bmut_nested_inner)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects alloc) (captures (borrow-mut x))
+              (let g (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+                        (write x (add (deref x) (const u32 4)))
+                        (return (deref x))))
+              (let a (call.fn g))
+              (drop g)
+              (write x (add (deref x) (const u32 1)))
+              (return (deref x))))
+    (let r (call.fn f))
+    (drop f)
+    (set x (const u32 100))
+    (return (add r x))))
+''', expected_ret=106)
+
     # S3b-e: local aggregates holding borrow-mut closures.  The exclusive
     # loan transfers to the aggregate and ends when it is dropped; the source
     # is reusable afterwards.
@@ -1041,21 +1061,67 @@ def test_negative_borrow_mut():
     (return y)))
 ''', "E_LOAN_CONFLICT", "ANL", "place conflicts with an active loan")
 
-    expect_reject("nested_capture_inner", '''(anl 1
-  (module smoke.bmneg_nested_inner)
+    expect_reject("nested_inner_return_escape", '''(anl 1
+  (module smoke.bmneg_nested_inner_escape)
   (fn main (params) (ret u32) (effects alloc)
     (let x (const u32 1))
-    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+    (let f (closure (params) (ret u32) (effects alloc) (captures (borrow-mut x))
               (let g (closure (params) (ret u32) (effects)
                         (captures (borrow-mut x))
+                        (return (deref x))))
+              (return g)))
+    (drop f)
+    (return (const u32 0))))
+''', "E_REGION_ESCAPE", "REGION",
+       "closure escapes captured region r0")
+
+    expect_reject("nested_inner_source_read_conflict", '''(anl 1
+  (module smoke.bmneg_nested_inner_read)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects alloc) (captures (borrow-mut x))
+              (let g (closure (params) (ret u32) (effects)
+                        (captures (borrow-mut x))
+                        (return (deref x))))
+              (let y (deref x))
+              (drop g)
+              (return y)))
+    (drop f)
+    (return (const u32 0))))
+''', "E_LOAN_CONFLICT", "V5", "place conflicts with an active loan")
+
+    expect_reject("nested_inner_capture_by_outer", '''(anl 1
+  (module smoke.bmneg_nested_inner_outer)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects alloc) (captures (borrow-mut x))
+              (let g (closure (params) (ret u32) (effects)
+                        (captures (borrow-mut x))
+                        (return (deref x))))
+              (let h (closure (params) (ret u32) (effects alloc) (captures (move g))
+                        (return (call.fn g))))
+              (let v (call.fn h))
+              (drop h)
+              (return v)))
+    (drop f)
+    (return (const u32 0))))
+''', "E_UNSUPPORTED", "TYPE",
+       "nested closure captures of borrow-mut closures are not supported in this version")
+
+    expect_reject("nested_inner_shared_borrow", '''(anl 1
+  (module smoke.bmneg_nested_inner_shared)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects alloc) (captures (borrow-mut x))
+              (let g (closure (params) (ret u32) (effects)
+                        (captures (borrow x))
                         (return (deref x))))
               (drop g)
               (return (deref x))))
     (drop f)
     (return (const u32 0))))
 ''', "E_UNSUPPORTED", "TYPE",
-       "nested closure captures of borrow-mut closures are not supported in "
-       "this version")
+       "nested closure captures of borrow-mut closures are not supported in this version")
 
     expect_reject("noncopy_deref_moveout", '''(anl 1
   (module smoke.bmneg_deref_move)

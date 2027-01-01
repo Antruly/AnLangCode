@@ -4311,7 +4311,7 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
         return false;
       }
       const anl_sexpr *place = cap->as.list.items[want - 1u];
-      const anl_sem_type *place_type = fn_ctx_operand_type(fnv->fc, place);
+      const anl_sem_type *place_type = expr_sem_type(fnv, place);
       if (type_contains_borrow_mut_closure(fnv->validator->checker,
                                            place_type, 0) &&
           !(is_move && place_type != NULL &&

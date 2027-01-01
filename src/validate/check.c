@@ -6372,6 +6372,10 @@ static bool check_capture_env_op(anl_fn_ctx *fc, const anl_sexpr *form,
       return chk_fail(chk, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
                       "cannot mutably borrow shared handle");
     }
+    if (is_borrow_mut &&
+        !check_place_writable(fc, place, place, false)) {
+      return false;
+    }
     if (is_borrow || is_borrow_mut) {
       captures[i].kind = is_borrow_mut ? ANL_CAPTURE_BORROW_MUT
                                        : ANL_CAPTURE_BORROW;
