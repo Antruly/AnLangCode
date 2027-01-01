@@ -11,6 +11,42 @@ conventional commit subjects.
 
 ### Added
 
+- Support bounded conditional compilation in bindgen
+  (`src/ffi/bindgen.c`, `tests/bindgen_smoke.py`, `make bindgen-test` /
+  `BINDGEN_OK`): header preprocessing now tracks `#if`/`#ifdef`/`#ifndef`/
+  `#elif`/`#elifdef`/`#elifndef`/`#else`/`#endif` with a per-file conditional
+  stack capped at 64 levels (`E_UNSUPPORTED` `conditional directive nesting
+  exceeds limit of 64`). `#if`/`#elif` reuse the bounded integer constant
+  expression evaluator with preprocessor semantics: `defined NAME` and
+  `defined(NAME)` do not macro-expand the operand and yield 1/0, object-like
+  integer macros expand at the current position, and other undefined
+  identifiers evaluate to 0 while keeping the same 64-bit signed wrap /
+  unsigned-wins arithmetic, character literals, ternary, and UB/sizeof/cast/
+  float/string/function-like-call/trailing-token rejections (new stable
+  messages for `defined` misuse and `unexpected token after conditional
+  directive expression`). Inactive branches skip all text with no parsing,
+  diagnostics, quoted-include expansion, or macro events, while still scanning
+  nested conditional directives and correctly ignoring `#` inside comments,
+  strings/chars and backslash-newline continuations; taken-branch chains keep
+  later `#elif`/`#else` inactive, conditionals gate quoted `#include` and
+  `#define`/`#undef`, include guards work, and unterminated/stray/duplicate-
+  branch/malformed directives are stable `FORMAT` rejections. Conditional
+  directive lines are removed from expanded text while preserving active
+  segment line mapping (`文件:行:列` for included diagnostics and original line
+  numbers at top level); headers without conditionals produce byte-identical
+  `.anlbind` output. Tests cover conditional positives (arithmetic/macro
+  `#if`, `defined`, `#ifdef`/`#ifndef`, `#elif`/`#elifdef`/`#elifndef`/
+  `#else`, nesting, char literals, include guards, condition-gated includes,
+  skipped comment/string/char/continuation scanning, included/top-level line
+  mapping, a real clang-compiled conditional C library with dynamic/static
+  two-backend parity, byte stability of HEADER/AGG/CALLBACK/GLOBALS/ARR
+  fixtures) and the full conditional rejection matrix; `docs/C_FFI.md`
+  §2.1/§3/§8/§9, `docs/ANLBIND_FORMAT.md` §3, `docs/AI_TOOLING.md`,
+  `docs/LANGUAGE_COMPLETION.md` (`abi`), `BACKLOG_AUDIT.md` (BA-004),
+  `.claude/skills` and this changelog are synced. System `#include <...>`,
+  general/function-like macros and declaration/type-position macro
+  substitution remain unsupported.
+
 - Support object-like integer `#define`/`#undef` macros in bindgen constant
   expressions (`src/ffi/bindgen.c`, `tests/bindgen_smoke.py`,
   `make bindgen-test` / `BINDGEN_OK`): header preprocessing now records

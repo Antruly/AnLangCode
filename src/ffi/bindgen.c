@@ -908,6 +908,209 @@ static bool bg_handle_undef(bg_parser *p, bg_include_state *st,
   return true;
 }
 
+static bool bg_parse_pp_expr(bg_parser *p, bg_include_state *st,
+                             bool top_level, const char *file_path,
+                             size_t line, size_t col, size_t span_start,
+                             size_t span_end, const char *logical, size_t n,
+                             size_t expr_start, bool *out);
+
+#define BG_COND_MAX_DEPTH 64u
+
+typedef struct bg_cond_frame {
+  bool parent_active;
+  bool active;
+  bool any_taken;
+  bool saw_else;
+  size_t open_line;
+  size_t open_col;
+  size_t open_diag_start;
+  size_t open_diag_end;
+} bg_cond_frame;
+
+static bool bg_cond_active(const bg_cond_frame *stack, size_t count) {
+  return count == 0u || stack[count - 1u].active;
+}
+
+static bool bg_directive_word_is(const char *logical, size_t word_start,
+                                 size_t word_end, const char *word) {
+  const size_t wlen = strlen(word);
+  return word_end - word_start == wlen &&
+         memcmp(logical + word_start, word, wlen) == 0;
+}
+
+static bool bg_is_conditional_word(const char *logical, size_t word_start,
+                                   size_t word_end) {
+  return bg_directive_word_is(logical, word_start, word_end, "if") ||
+         bg_directive_word_is(logical, word_start, word_end, "ifdef") ||
+         bg_directive_word_is(logical, word_start, word_end, "ifndef") ||
+         bg_directive_word_is(logical, word_start, word_end, "elif") ||
+         bg_directive_word_is(logical, word_start, word_end, "elifdef") ||
+         bg_directive_word_is(logical, word_start, word_end, "elifndef") ||
+         bg_directive_word_is(logical, word_start, word_end, "else") ||
+         bg_directive_word_is(logical, word_start, word_end, "endif");
+}
+
+/* Parses an `#ifdef`/`#ifndef`/`#elifdef`/`#elifndef` macro name and reports
+ * whether it is currently defined in the preprocessing macro table. */
+static bool bg_parse_cond_name(bg_parser *p, bool top_level,
+                               const char *file_path, size_t line, size_t col,
+                               size_t diag_start, size_t diag_end,
+                               const char *dir_word, const char *logical,
+                               size_t n, size_t after_word, bool *defined) {
+  size_t pos = bg_skip_directive_ws(logical, n, after_word);
+  if (pos >= n) {
+    return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
+                       diag_end, ANL_DIAG_FORMAT,
+                       "malformed #%s directive: expected macro name",
+                       dir_word);
+  }
+  if (!bg_is_macro_ident_start(logical[pos])) {
+    return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
+                       diag_end, ANL_DIAG_FORMAT,
+                       "malformed #%s directive: invalid macro name",
+                       dir_word);
+  }
+  const size_t name_start = pos;
+  pos += 1u;
+  while (pos < n && bg_is_macro_ident_char(logical[pos])) {
+    pos += 1u;
+  }
+  const size_t name_len = pos - name_start;
+  const size_t after = bg_skip_directive_ws(logical, n, pos);
+  if (after != n) {
+    return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
+                       diag_end, ANL_DIAG_FORMAT,
+                       "malformed #%s directive: unexpected tokens after "
+                       "macro name",
+                       dir_word);
+  }
+  *defined = bg_macro_active_now(p, logical + name_start, name_len) != NULL;
+  return true;
+}
+
+static bool bg_handle_conditional(bg_parser *p, bg_include_state *st,
+                                  bool top_level, const char *file_path,
+                                  size_t line, size_t col, size_t diag_start,
+                                  size_t diag_end, const char *logical,
+                                  size_t n, size_t word_start,
+                                  size_t word_end, size_t after_word,
+                                  bg_cond_frame *stack, size_t *count) {
+  const bool is_if =
+      bg_directive_word_is(logical, word_start, word_end, "if");
+  const bool is_ifdef =
+      bg_directive_word_is(logical, word_start, word_end, "ifdef");
+  const bool is_ifndef =
+      bg_directive_word_is(logical, word_start, word_end, "ifndef");
+  const bool is_elif =
+      bg_directive_word_is(logical, word_start, word_end, "elif");
+  const bool is_elifdef =
+      bg_directive_word_is(logical, word_start, word_end, "elifdef");
+  const bool is_elifndef =
+      bg_directive_word_is(logical, word_start, word_end, "elifndef");
+  const bool is_else =
+      bg_directive_word_is(logical, word_start, word_end, "else");
+  const bool is_endif =
+      bg_directive_word_is(logical, word_start, word_end, "endif");
+  if (is_if || is_ifdef || is_ifndef) {
+    const bool parent_active = bg_cond_active(stack, *count);
+    if (*count >= BG_COND_MAX_DEPTH) {
+      return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
+                         diag_end, ANL_DIAG_UNSUPPORTED,
+                         "conditional directive nesting exceeds limit of %u",
+                         (unsigned)BG_COND_MAX_DEPTH);
+    }
+    bool cond = false;
+    if (parent_active) {
+      if (is_if) {
+        if (!bg_parse_pp_expr(p, st, top_level, file_path, line, col,
+                              diag_start, diag_end, logical, n, after_word,
+                              &cond)) {
+          return false;
+        }
+      } else {
+        const char *word = is_ifdef ? "ifdef" : "ifndef";
+        bool defined = false;
+        if (!bg_parse_cond_name(p, top_level, file_path, line, col, diag_start,
+                                diag_end, word, logical, n, after_word,
+                                &defined)) {
+          return false;
+        }
+        cond = is_ifndef ? !defined : defined;
+      }
+    }
+    bg_cond_frame *frame = &stack[(*count)++];
+    memset(frame, 0, sizeof *frame);
+    frame->parent_active = parent_active;
+    frame->active = parent_active && cond;
+    frame->any_taken = parent_active && cond;
+    frame->open_line = line;
+    frame->open_col = col;
+    frame->open_diag_start = diag_start;
+    frame->open_diag_end = diag_end;
+    return true;
+  }
+  const char *dir_word = is_elif      ? "elif"
+                         : is_elifdef ? "elifdef"
+                         : is_elifndef ? "elifndef"
+                         : is_else    ? "else"
+                                      : "endif";
+  if (*count == 0u) {
+    return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
+                       diag_end, ANL_DIAG_FORMAT,
+                       "unexpected #%s without matching #if", dir_word);
+  }
+  bg_cond_frame *frame = &stack[*count - 1u];
+  if (is_elif || is_elifdef || is_elifndef) {
+    if (frame->saw_else) {
+      return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
+                         diag_end, ANL_DIAG_FORMAT, "#%s after #else",
+                         dir_word);
+    }
+    if (!frame->parent_active || frame->any_taken) {
+      frame->active = false;
+      return true;
+    }
+    bool cond = false;
+    if (is_elif) {
+      if (!bg_parse_pp_expr(p, st, top_level, file_path, line, col,
+                            diag_start, diag_end, logical, n, after_word,
+                            &cond)) {
+        return false;
+      }
+    } else {
+      bool defined = false;
+      if (!bg_parse_cond_name(p, top_level, file_path, line, col, diag_start,
+                              diag_end, dir_word, logical, n, after_word,
+                              &defined)) {
+        return false;
+      }
+      cond = is_elifndef ? !defined : defined;
+    }
+    frame->active = cond;
+    if (cond) {
+      frame->any_taken = true;
+    }
+    return true;
+  }
+  if (is_else) {
+    if (frame->saw_else) {
+      return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
+                         diag_end, ANL_DIAG_FORMAT, "#else after #else");
+    }
+    frame->saw_else = true;
+    frame->active = frame->parent_active && !frame->any_taken;
+    if (frame->active) {
+      frame->any_taken = true;
+    }
+    return true;
+  }
+  if (is_endif) {
+    *count -= 1u;
+    return true;
+  }
+  return true;
+}
+
 static bool bg_expand_file(bg_parser *p, bg_include_state *st,
                            const char *file_path, const char *data, size_t len,
                            bool top_level, size_t anchor, unsigned depth) {
@@ -919,7 +1122,10 @@ static bool bg_expand_file(bg_parser *p, bg_include_state *st,
   size_t copy_col = 1;
   bool in_block_comment = false;
   bool line_prefix = true;
+  bg_cond_frame cond_stack[BG_COND_MAX_DEPTH];
+  size_t cond_count = 0;
   while (i < len && !p->failed) {
+    const bool active = bg_cond_active(cond_stack, cond_count);
     const char c = data[i];
     if (in_block_comment) {
       if (c == '*' && i + 1u < len && data[i + 1u] == '/') {
@@ -930,6 +1136,11 @@ static bool bg_expand_file(bg_parser *p, bg_include_state *st,
         bg_pos_advance(data, i, i + 1u, &line, &col);
         i += 1u;
       }
+      if (!active) {
+        copy_from = i;
+        copy_line = line;
+        copy_col = col;
+      }
       continue;
     }
     if (c == '/' && i + 1u < len && data[i + 1u] == '*') {
@@ -937,6 +1148,11 @@ static bool bg_expand_file(bg_parser *p, bg_include_state *st,
       bg_pos_advance(data, i, i + 2u, &line, &col);
       i += 2u;
       line_prefix = false;
+      if (!active) {
+        copy_from = i;
+        copy_line = line;
+        copy_col = col;
+      }
       continue;
     }
     if (c == '/' && i + 1u < len && data[i + 1u] == '/') {
@@ -947,7 +1163,69 @@ static bool bg_expand_file(bg_parser *p, bg_include_state *st,
       bg_pos_advance(data, i, j, &line, &col);
       i = j;
       line_prefix = false;
+      if (!active) {
+        copy_from = i;
+        copy_line = line;
+        copy_col = col;
+      }
       continue;
+    }
+    if (!active) {
+      /* Skipped branches: ignore strings/chars and line continuations so a
+       * '#' inside them is never mistaken for a directive; update position
+       * tracking so the next active slice keeps accurate file:line:col. */
+      if (c == '\\' && i + 1u < len && data[i + 1u] == '\n') {
+        bg_pos_advance(data, i, i + 2u, &line, &col);
+        i += 2u;
+        copy_from = i;
+        copy_line = line;
+        copy_col = col;
+        continue;
+      }
+      if (c == '\\' && i + 2u < len && data[i + 1u] == '\r' &&
+          data[i + 2u] == '\n') {
+        bg_pos_advance(data, i, i + 3u, &line, &col);
+        i += 3u;
+        copy_from = i;
+        copy_line = line;
+        copy_col = col;
+        continue;
+      }
+      if (c == '"' || c == '\'') {
+        const char quote = c;
+        size_t j = i + 1u;
+        while (j < len) {
+          const char ch = data[j];
+          if (ch == '\\' && j + 1u < len) {
+            if (data[j + 1u] == '\n') {
+              j += 2u;
+              continue;
+            }
+            if (data[j + 1u] == '\r' && j + 2u < len &&
+                data[j + 2u] == '\n') {
+              j += 3u;
+              continue;
+            }
+            j += 2u;
+            continue;
+          }
+          if (ch == quote) {
+            j += 1u;
+            break;
+          }
+          if (ch == '\n') {
+            break;
+          }
+          j += 1u;
+        }
+        bg_pos_advance(data, i, j, &line, &col);
+        i = j;
+        line_prefix = false;
+        copy_from = i;
+        copy_line = line;
+        copy_col = col;
+        continue;
+      }
     }
     if (line_prefix && c == '#') {
       const size_t dir_end = bg_directive_end(data, len, i);
@@ -982,6 +1260,7 @@ static bool bg_expand_file(bg_parser *p, bg_include_state *st,
               logical[pos] == '_')) {
         pos += 1u;
       }
+      const size_t after_word = pos;
       const bool is_include =
           pos - word_start == 7u &&
           memcmp(logical + word_start, "include", 7u) == 0;
@@ -991,6 +1270,39 @@ static bool bg_expand_file(bg_parser *p, bg_include_state *st,
       const bool is_undef =
           pos - word_start == 5u &&
           memcmp(logical + word_start, "undef", 5u) == 0;
+      const bool is_cond =
+          bg_is_conditional_word(logical, word_start, pos);
+      if (is_cond) {
+        if (active) {
+          if (!bg_copy_slice(p, st, data, copy_from, i, top_level, file_path,
+                             copy_line, copy_col, anchor)) {
+            return false;
+          }
+        }
+        if (!bg_handle_conditional(p, st, top_level, file_path, line, col,
+                                   top_level ? i : anchor,
+                                   top_level ? dir_end : anchor, logical, n,
+                                   word_start, after_word, after_word,
+                                   cond_stack, &cond_count)) {
+          return false;
+        }
+        bg_pos_advance(data, i, dir_end, &line, &col);
+        i = dir_end;
+        copy_from = i;
+        copy_line = line;
+        copy_col = col;
+        line_prefix = dir_end > 0u && data[dir_end - 1u] == '\n';
+        continue;
+      }
+      if (!active) {
+        bg_pos_advance(data, i, dir_end, &line, &col);
+        i = dir_end;
+        copy_from = i;
+        copy_line = line;
+        copy_col = col;
+        line_prefix = dir_end > 0u && data[dir_end - 1u] == '\n';
+        continue;
+      }
       if (!is_include && !is_define && !is_undef) {
         bg_pos_advance(data, i, dir_end, &line, &col);
         i = dir_end;
@@ -1007,9 +1319,9 @@ static bool bg_expand_file(bg_parser *p, bg_include_state *st,
         const bool handled =
             is_define
                 ? bg_handle_define(p, st, file_path, top_level, line, col,
-                                   diag_start, diag_end, logical, n, pos)
+                                   diag_start, diag_end, logical, n, after_word)
                 : bg_handle_undef(p, st, file_path, top_level, line, col,
-                                  diag_start, diag_end, logical, n, pos);
+                                  diag_start, diag_end, logical, n, after_word);
         if (!handled) {
           return false;
         }
@@ -1021,7 +1333,7 @@ static bool bg_expand_file(bg_parser *p, bg_include_state *st,
         line_prefix = dir_end > 0u && data[dir_end - 1u] == '\n';
         continue;
       }
-      pos = bg_skip_directive_ws(logical, n, pos);
+      pos = bg_skip_directive_ws(logical, n, after_word);
       if (pos >= n) {
         return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
                            diag_end, ANL_DIAG_FORMAT,
@@ -1196,9 +1508,21 @@ static bool bg_expand_file(bg_parser *p, bg_include_state *st,
       line_prefix = false;
     }
     i += 1u;
+    if (!active) {
+      copy_from = i;
+      copy_line = line;
+      copy_col = col;
+    }
   }
   if (p->failed) {
     return false;
+  }
+  if (cond_count > 0u) {
+    const bg_cond_frame *frame = &cond_stack[cond_count - 1u];
+    return bg_pre_fail(p, top_level, file_path, frame->open_line,
+                       frame->open_col, frame->open_diag_start,
+                       frame->open_diag_end, ANL_DIAG_FORMAT,
+                       "unterminated conditional directive (missing #endif)");
   }
   return bg_copy_slice(p, st, data, copy_from, len, top_level, file_path,
                        copy_line, copy_col, anchor);
@@ -3123,7 +3447,7 @@ typedef struct bg_cexpr_tok {
 
 typedef struct bg_cexpr_ctx {
   bg_parser *p;
-  const char *context; /* "enum value" or "array length" */
+  const char *context; /* "enum value", "array length" or "conditional directive" */
   const char *src;
   size_t len;
   size_t pos;
@@ -3134,6 +3458,14 @@ typedef struct bg_cexpr_ctx {
   bool anchored;
   size_t anchor_start;
   size_t anchor_end;
+  bool pp_if;
+  bool preproc;
+  bool pre_top_level;
+  const char *pre_path;
+  size_t pre_line;
+  size_t pre_col;
+  size_t pre_span_start;
+  size_t pre_span_end;
   bg_cexpr_tok tok;
 } bg_cexpr_ctx;
 
@@ -3162,10 +3494,24 @@ static bool bg_cexpr_fail(bg_cexpr_ctx *ctx, size_t start, size_t end,
                           anl_diag_code code, const char *fmt, ...) {
   va_list args;
   va_start(args, fmt);
-  const size_t span_start = ctx->anchored ? ctx->anchor_start : start;
-  const size_t span_end = ctx->anchored ? ctx->anchor_end : end;
-  const bool ok =
-      bg_failv(ctx->p, span_start, span_end, code, fmt, args);
+  bool ok;
+  if (ctx->preproc) {
+    char body[512];
+    int written = vsnprintf(body, sizeof body, fmt, args);
+    if (written < 0) {
+      written = 0;
+    }
+    if ((size_t)written >= sizeof body) {
+      written = (int)sizeof body - 1;
+    }
+    ok = bg_pre_fail(ctx->p, ctx->pre_top_level, ctx->pre_path, ctx->pre_line,
+                     ctx->pre_col, ctx->pre_span_start, ctx->pre_span_end,
+                     code, "%s", body);
+  } else {
+    const size_t span_start = ctx->anchored ? ctx->anchor_start : start;
+    const size_t span_end = ctx->anchored ? ctx->anchor_end : end;
+    ok = bg_failv(ctx->p, span_start, span_end, code, fmt, args);
+  }
   va_end(args);
   return ok;
 }
@@ -3758,7 +4104,7 @@ static bool bg_cexpr_parse_ternary(bg_cexpr_ctx *ctx, bg_cval *out);
 
 /* Evaluates a macro replacement body as a full integer constant expression.
  * All diagnostics inside the body are anchored at the outermost use site. */
-static bool bg_cexpr_eval_macro(bg_parser *p, const char *context,
+static bool bg_cexpr_eval_macro(bg_parser *p, const bg_cexpr_ctx *outer,
                                 size_t use_pos, size_t anchor_start,
                                 size_t anchor_end, const char *body,
                                 size_t body_len, unsigned macro_depth,
@@ -3766,7 +4112,7 @@ static bool bg_cexpr_eval_macro(bg_parser *p, const char *context,
   bg_cexpr_ctx mctx;
   memset(&mctx, 0, sizeof mctx);
   mctx.p = p;
-  mctx.context = context;
+  mctx.context = outer->context;
   mctx.src = body;
   mctx.len = body_len;
   mctx.pos = 0;
@@ -3777,6 +4123,14 @@ static bool bg_cexpr_eval_macro(bg_parser *p, const char *context,
   mctx.anchored = true;
   mctx.anchor_start = anchor_start;
   mctx.anchor_end = anchor_end;
+  mctx.pp_if = outer->pp_if;
+  mctx.preproc = outer->preproc;
+  mctx.pre_top_level = outer->pre_top_level;
+  mctx.pre_path = outer->pre_path;
+  mctx.pre_line = outer->pre_line;
+  mctx.pre_col = outer->pre_col;
+  mctx.pre_span_start = outer->pre_span_start;
+  mctx.pre_span_end = outer->pre_span_end;
   if (!bg_cexpr_lex(&mctx)) {
     return false;
   }
@@ -3815,17 +4169,68 @@ static bool bg_cexpr_parse_primary(bg_cexpr_ctx *ctx, bg_cval *out) {
                              "sizeof is not supported in bindgen constant "
                              "expressions");
       }
+      if (ctx->pp_if && bg_cexpr_tok_is_name(tok, "defined")) {
+        if (!bg_cexpr_lex(ctx)) {
+          return false;
+        }
+        bool paren = false;
+        if (ctx->tok.kind == CE_TOK_PUNCT && ctx->tok.len == 1u &&
+            ctx->tok.text[0] == '(') {
+          paren = true;
+          if (!bg_cexpr_lex(ctx)) {
+            return false;
+          }
+        }
+        if (ctx->tok.kind != CE_TOK_IDENT) {
+          return bg_cexpr_fail(
+              ctx, ctx->tok.start, ctx->tok.end, ANL_DIAG_FORMAT,
+              paren ? "expected identifier after 'defined(' in conditional "
+                      "directive"
+                    : "expected identifier after defined in conditional "
+                      "directive");
+        }
+        const char *name = ctx->tok.text;
+        const size_t name_len = ctx->tok.len;
+        const bool is_defined =
+            bg_macro_active_now(p, name, name_len) != NULL;
+        if (!bg_cexpr_lex(ctx)) {
+          return false;
+        }
+        if (paren) {
+          if (!(ctx->tok.kind == CE_TOK_PUNCT && ctx->tok.len == 1u &&
+                ctx->tok.text[0] == ')')) {
+            return bg_cexpr_fail(ctx, ctx->tok.start, ctx->tok.end,
+                                 ANL_DIAG_FORMAT,
+                                 "expected ')' after defined in conditional "
+                                 "directive");
+          }
+          if (!bg_cexpr_lex(ctx)) {
+            return false;
+          }
+        }
+        out->bits = is_defined ? 1u : 0u;
+        out->unsig = false;
+        return true;
+      }
       {
         bg_cval v;
-        if (bg_cexpr_find_enum_constant(p, tok->text, tok->len, &v)) {
+        if (!ctx->pp_if &&
+            bg_cexpr_find_enum_constant(p, tok->text, tok->len, &v)) {
           *out = v;
           return bg_cexpr_lex(ctx);
         }
-        const size_t use_pos = ctx->anchored ? ctx->use_pos : tok->start;
+        const size_t use_pos =
+            (ctx->anchored || ctx->pp_if) ? ctx->use_pos : tok->start;
         const char *body = NULL;
         size_t body_len = 0;
         if (!bg_macro_lookup(p, use_pos, tok->text, tok->len, &body,
                              &body_len)) {
+          if (ctx->pp_if) {
+            /* Undefined identifiers evaluate to 0 in #if/#elif. */
+            out->bits = 0u;
+            out->unsig = false;
+            return bg_cexpr_lex(ctx);
+          }
           return bg_cexpr_fail(ctx, tok->start, tok->end,
                                ANL_DIAG_TYPE_INVALID,
                                "unknown enum constant '%.*s' in constant "
@@ -3851,9 +4256,9 @@ static bool bg_cexpr_parse_primary(bg_cexpr_ctx *ctx, bg_cval *out) {
             ctx->anchored ? ctx->anchor_start : tok->start;
         const size_t anchor_end = ctx->anchored ? ctx->anchor_end : tok->end;
         bg_cval macro_value;
-        if (!bg_cexpr_eval_macro(p, ctx->context, use_pos, anchor_start,
-                                 anchor_end, body, body_len,
-                                 ctx->macro_depth + 1u, &macro_value)) {
+        if (!bg_cexpr_eval_macro(p, ctx, use_pos, anchor_start, anchor_end,
+                                 body, body_len, ctx->macro_depth + 1u,
+                                 &macro_value)) {
           return false;
         }
         *out = macro_value;
@@ -4103,6 +4508,47 @@ static bool bg_parse_const_expr(bg_parser *p, const char *context,
   p->pos = ctx.tok.start;
   p->has_peek = false;
   p->tok = bg_lex(p);
+  return true;
+}
+
+static bool bg_parse_pp_expr(bg_parser *p, bg_include_state *st,
+                             bool top_level, const char *file_path,
+                             size_t line, size_t col, size_t span_start,
+                             size_t span_end, const char *logical, size_t n,
+                             size_t expr_start, bool *out) {
+  if (p->failed) {
+    return false;
+  }
+  bg_cexpr_ctx ctx;
+  memset(&ctx, 0, sizeof ctx);
+  ctx.p = p;
+  ctx.context = "conditional directive";
+  ctx.src = logical;
+  ctx.len = n;
+  ctx.pos = expr_start;
+  ctx.expr_start = expr_start;
+  ctx.use_pos = st->out.len;
+  ctx.pp_if = true;
+  ctx.preproc = true;
+  ctx.pre_top_level = top_level;
+  ctx.pre_path = file_path;
+  ctx.pre_line = line;
+  ctx.pre_col = col;
+  ctx.pre_span_start = span_start;
+  ctx.pre_span_end = span_end;
+  if (!bg_cexpr_lex(&ctx)) {
+    return false;
+  }
+  bg_cval v;
+  if (!bg_cexpr_parse_ternary(&ctx, &v)) {
+    return false;
+  }
+  if (ctx.tok.kind != CE_TOK_EOF) {
+    return bg_cexpr_fail(&ctx, ctx.tok.start, ctx.tok.end, ANL_DIAG_FORMAT,
+                         "unexpected token after conditional directive "
+                         "expression");
+  }
+  *out = bg_cexpr_nonzero(v);
   return true;
 }
 

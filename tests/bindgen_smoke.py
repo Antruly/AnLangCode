@@ -2502,17 +2502,40 @@ def expect_local_includes():
              extra=sys_text)
     CHECK_COUNT += 1
 
-    # Quoted includes are unconditional (no #if evaluation): an include inside
-    # `#if 0` is still inlined, matching the documented simple preprocessing.
+    # Conditionals gate quoted includes: `#if 0` skips the include entirely
+    # (missing headers in dead branches cause no I/O diagnosis and no
+    # declarations leak in), while `#if 1` still inlines it.
     if0 = TMP / "inc_if0.h"
     if0.write_text(
-        '#if 0\n#include "includes/defs.h"\n#endif\n'
-        "int32_t if0_use(inc_pair p);\n")
+        '#if 0\n#include "includes/defs.h"\n'
+        '#include "missing_in_if0.h"\n'
+        "int32_t skipped_use(inc_pair p);\n#endif\n"
+        "int32_t if0_use(void);\n")
     pif0 = bindgen(if0, None, binding_id="example.if0")
     if pif0.returncode != 0:
         fail("bindgen quoted include inside #if 0", pif0)
-    if "(fn if0_use" not in pif0.stdout.decode():
-        fail("quoted include inside #if 0 was not inlined", proc=pif0)
+    if0_text = pif0.stdout.decode()
+    if "(fn if0_use" not in if0_text:
+        fail("include guarded by #if 0 lost active declaration",
+             proc=pif0)
+    for skipped in ("skipped_use", "inc_pair_sum", "inc_mode_value"):
+        if skipped in if0_text:
+            fail(f"include inside #if 0 was not skipped: {skipped}",
+                 proc=pif0)
+    CHECK_COUNT += 1
+    if1 = TMP / "inc_if1.h"
+    if1.write_text(
+        '#if 1\n#include "includes/defs.h"\n#endif\n'
+        "int32_t if1_use(inc_pair p);\n")
+    pif1 = bindgen(if1, None, binding_id="example.if1")
+    if pif1.returncode != 0:
+        fail("bindgen quoted include inside #if 1", pif1)
+    if1_text = pif1.stdout.decode()
+    for expected in ("(fn if1_use", "(fn inc_pair_sum", "(fn inc_mode_value",
+                     "(type struct inc_pair"):
+        if expected not in if1_text:
+            fail(f"quoted include inside #if 1 missing {expected!r}",
+                 proc=pif1)
     CHECK_COUNT += 1
 
     negdir = TMP / "inc_negative"
@@ -2747,7 +2770,7 @@ int take_sized(struct sized v);
 
 
 def expect_integer_macros():
-    global CHECK_COUNT
+    global CHECK_COUNT, NEG_COUNT
     macdir = TMP / "macro_pos"
     (macdir / "inc").mkdir(parents=True)
     (macdir / "inc" / "macro_defs.h").write_text(
@@ -2918,19 +2941,34 @@ int32_t mac_shift_value(void) { return (int32_t)MAC_SHIFT; }
              extra=f"stdout={rns.stdout!r} expected={expected_out!r}")
     CHECK_COUNT += 1
 
-    # #define/#undef inside #if 0 are still processed unconditionally
-    # (conditionals are not evaluated, consistent with quoted includes).
+    # #define/#undef follow conditional evaluation: directives inside #if 0
+    # are skipped (no redefinition diagnostics, no macro events), while
+    # directives inside a taken branch take effect.
     cond_header = TMP / "macro_if0.h"
     cond_header.write_text(
         "#if 0\n#define COND_MACRO 8\n#undef COND_MACRO\n"
         "#define COND_MACRO 13\n#endif\n"
+        "#if 1\n#define COND_MACRO 5\n#endif\n"
         "enum e { a = COND_MACRO };\nint f(void);\n")
     pcond = bindgen(cond_header, None, binding_id="example.maccond")
     if pcond.returncode != 0:
         fail("bindgen macro inside #if 0", pcond)
-    if "(value a 13)" not in pcond.stdout.decode():
-        fail("bindgen macro inside #if 0 wrong value", proc=pcond)
+    if "(value a 5)" not in pcond.stdout.decode():
+        fail("bindgen macro inside conditionals wrong value", proc=pcond)
     CHECK_COUNT += 1
+    # A skipped conditional macro really is absent: using it outside rejects.
+    cond_absent = TMP / "macro_if0_absent.h"
+    cond_absent.write_text(
+        "#if 0\n#define ONLY_DEAD 8\n#endif\n"
+        "enum e { a = ONLY_DEAD };\nint f(void);\n")
+    pabsent = bindgen(cond_absent, TMP / "macro_if0_absent.anlbind")
+    if pabsent.returncode != 1:
+        fail("bindgen macro from #if 0 unexpected declaration", pabsent)
+    absent_err = pabsent.stderr.decode("utf-8", "replace")
+    if ("E_TYPE_INVALID" not in absent_err or
+            "unknown enum constant 'ONLY_DEAD'" not in absent_err):
+        fail("bindgen macro from #if 0 missing diagnostic", pabsent)
+    NEG_COUNT += 1
 
     # 32 nested macro expansions are accepted (depth limit boundary).
     chain_lines = [f"#define M{i} M{i + 1}\n" for i in range(31)]
@@ -2969,6 +3007,384 @@ int32_t mac_shift_value(void) { return (int32_t)MAC_SHIFT; }
     if full_out.read_bytes() != plain_out.read_bytes():
         fail("function-like macro changed prior header output",
              extra=full_out.read_text())
+    CHECK_COUNT += 1
+
+
+def expect_conditionals():
+    global CHECK_COUNT, NEG_COUNT
+    # Core #if/#ifdef/#ifndef/#elif/#elifdef/#elifndef/#else/#endif semantics.
+    header = TMP / "cond_core.h"
+    header.write_text(
+        "#define VAL 3\n"
+        "#define FLAG 1\n"
+        "#if VAL + 2 == 5 && defined(FLAG)\n"
+        "int if_arith(int x);\n"
+        "#endif\n"
+        "#if defined MISSING\n"
+        "int bad_defined(void);\n"
+        "#elif defined(FLAG) && !defined(OTHER)\n"
+        "int elif_defined(void);\n"
+        "#else\n"
+        "int bad_else(void);\n"
+        "#endif\n"
+        "#ifdef FLAG\n"
+        "int ifdef_fn(void);\n"
+        "#endif\n"
+        "#ifndef FLAG\n"
+        "int bad_ifndef(void);\n"
+        "#else\n"
+        "int ifndef_else_fn(void);\n"
+        "#endif\n"
+        "#if UNKNOWN_IDENTIFIER\n"
+        "int bad_unknown(void);\n"
+        "#elif !UNKNOWN_IDENTIFIER && 1\n"
+        "int unknown_is_zero(void);\n"
+        "#endif\n"
+        "#if 0\n"
+        "int skipped_a(void);\n"
+        "#if 1\n"
+        "int skipped_nested(void);\n"
+        "#endif\n"
+        "#else\n"
+        "int else_after_zero(void);\n"
+        "#endif\n"
+        "#if 0\n"
+        "int e0(void);\n"
+        "#elif 0\n"
+        "int e1(void);\n"
+        "#elif VAL == 3\n"
+        "int e2(void);\n"
+        "#elif 1\n"
+        "int e3(void);\n"
+        "#else\n"
+        "int e4(void);\n"
+        "#endif\n"
+        "#if 'A' == 65\n"
+        "int char_ok(void);\n"
+        "#endif\n"
+        "#ifdef FLAG\n"
+        "#undef FLAG\n"
+        "#endif\n"
+        "#ifdef FLAG\n"
+        "int bad_after_undef(void);\n"
+        "#else\n"
+        "int after_undef_else(void);\n"
+        "#endif\n"
+        "#ifndef FLAG\n"
+        "# define FLAG 2\n"
+        "#endif\n"
+        "#if FLAG == 2\n"
+        "int redefined_ok(void);\n"
+        "#endif\n"
+        "#ifdef MISSING2\n"
+        "int bad_ed0(void);\n"
+        "#elifdef FLAG\n"
+        "int elifdef_ok(void);\n"
+        "#endif\n"
+        "#ifdef FLAG\n"
+        "int first_taken(void);\n"
+        "#elifdef VAL\n"
+        "int bad_elifdef_taken(void);\n"
+        "#endif\n"
+        "#ifdef MISSING3\n"
+        "int bad_ed1(void);\n"
+        "#elifndef MISSING3\n"
+        "int elifndef_ok(void);\n"
+        "#endif\n"
+        "#if 1\n"
+        "int trailing_branch(void);\n"
+        "#else\n"
+        "int bad_else_taken(void);\n"
+        "#endif\n")
+    p = bindgen(header, None, binding_id="example.condcore")
+    if p.returncode != 0:
+        fail("bindgen conditional core positive", p)
+    text = p.stdout.decode()
+    fn_names = re.findall(r"^    \(fn ([a-z0-9_]+)\n", text, re.M)
+    expected_fns = sorted([
+        "after_undef_else", "char_ok", "e2", "elif_defined", "elifdef_ok",
+        "elifndef_ok", "else_after_zero", "first_taken", "if_arith",
+        "ifdef_fn", "ifndef_else_fn", "redefined_ok", "trailing_branch",
+        "unknown_is_zero",
+    ])
+    if fn_names != expected_fns:
+        fail(f"unexpected conditional function set/order: {fn_names!r}",
+             extra=text)
+    CHECK_COUNT += 1
+
+    # Skipped regions may contain comments, strings, chars and continuations
+    # with directive-like text without confusing nesting or line tracking.
+    skip_h = TMP / "cond_skip.h"
+    skip_h.write_text(
+        "#if 0\n"
+        "/* #endif */\n"
+        "// #else\n"
+        "/* multi\n"
+        "#elif 1\n"
+        "*/\n"
+        "\"#endif #else \\\" #if 0\"\n"
+        "'#'\n"
+        "#if 0\n"
+        "#endif\n"
+        "#include <unterminated\n"
+        "#define SKIPPED_MACRO 1\n"
+        "#endif\n"
+        "#if 1\n"
+        "int live_after_comments(void);\n"
+        "#elif 1 / 0\n"
+        "#else\n"
+        "#endif\n"
+        "int live_after_elif(void);\n")
+    pskip = bindgen(skip_h, None, binding_id="example.condskip")
+    if pskip.returncode != 0:
+        fail("bindgen conditional skip lexical handling", pskip)
+    skip_text = pskip.stdout.decode()
+    skip_fns = re.findall(r"^    \(fn ([a-z0-9_]+)\n", skip_text, re.M)
+    if skip_fns != ["live_after_comments", "live_after_elif"]:
+        fail(f"unexpected conditional skip functions: {skip_fns!r}",
+             extra=skip_text)
+    CHECK_COUNT += 1
+
+    # Conditionals around quoted includes inside included files, macro state
+    # shared across include boundaries, include guards and line mapping.
+    conddir = TMP / "cond_inc"
+    conddir.mkdir()
+    (conddir / "guard.h").write_text(
+        "#ifndef COND_GUARD_H\n"
+        "#define COND_GUARD_H\n"
+        "#if GUARD_LEVEL >= 2\n"
+        "int guard_high(void);\n"
+        "#elif GUARD_LEVEL == 1\n"
+        "int guard_low(void);\n"
+        "#else\n"
+        "int guard_none(void);\n"
+        "#endif\n"
+        "#endif\n")
+    (conddir / "active_inc.h").write_text(
+        "#ifndef ACTIVE_INC_H\n"
+        "#define ACTIVE_INC_H\n"
+        "#if defined(COND_API_H)\n"
+        "int active_from_inc(void);\n"
+        "#else\n"
+        "int wrong_inc_branch(void);\n"
+        "#endif\n"
+        "#endif\n")
+    (conddir / "cond_api.h").write_text(
+        "#ifndef COND_API_H\n"
+        "#define COND_API_H\n"
+        "#define GUARD_LEVEL 2\n"
+        '#include "guard.h"\n'
+        '#include "guard.h"\n'
+        "#if 0\n"
+        '#include "missing_cond_include.h"\n'
+        "int dead_decl_in_include(void);\n"
+        "#endif\n"
+        "#if 1\n"
+        '#include "active_inc.h"\n'
+        "#endif\n"
+        "#endif\n")
+    pinc = bindgen(conddir / "cond_api.h", None,
+                   binding_id="example.condinc")
+    if pinc.returncode != 0:
+        fail("bindgen conditional include positive", pinc)
+    inc_text = pinc.stdout.decode()
+    inc_fns = re.findall(r"^    \(fn ([a-z0-9_]+)\n", inc_text, re.M)
+    if inc_fns != ["active_from_inc", "guard_high"]:
+        fail(f"unexpected conditional include functions: {inc_fns!r}",
+             extra=inc_text)
+    CHECK_COUNT += 1
+
+    # Included-file diagnostics after skipped regions keep file:line:col, and
+    # top-level diagnostics after conditionals keep original line numbers.
+    cond_bad_dir = TMP / "cond_neg"
+    cond_bad_dir.mkdir()
+    (cond_bad_dir / "bad_inc.h").write_text(
+        "#if 0\n"
+        "int skipped_inc_fn(void);\n"
+        "#endif\n"
+        "int BadConditionalInc(void);\n")
+    cond_bad = cond_bad_dir / "bad_main.h"
+    cond_bad.write_text(
+        '#include "bad_inc.h"\n'
+        "#if 1\n"
+        "int ok_fn(void);\n"
+        "#endif\n"
+        "int BadConditionalTop(void);\n")
+    out_bad = TMP / "cond_bad.anlbind"
+    pbad = bindgen(cond_bad, out_bad)
+    if pbad.returncode != 1:
+        fail("bindgen conditional diagnostic mapping: expected exit 1", pbad)
+    bad_err = pbad.stderr.decode("utf-8", "replace")
+    if "bad_inc.h:4:5:" not in bad_err:
+        fail("conditional included diagnostic lost file:line:col",
+             extra=bad_err)
+    if out_bad.exists():
+        fail("conditional negative wrote output on rejection")
+    NEG_COUNT += 1
+    cond_top_bad = cond_bad_dir / "bad_top.h"
+    cond_top_bad.write_text(
+        "#if 1\n"
+        "int ok_fn(void);\n"
+        "#endif\n"
+        "#if 0\n"
+        "int skipped_top_fn(void);\n"
+        "#endif\n"
+        "int BadConditionalTop(void);\n")
+    ptop = bindgen(cond_top_bad, None)
+    if ptop.returncode != 1:
+        fail("bindgen conditional top diagnostic: expected exit 1", ptop)
+    top_err = ptop.stderr.decode("utf-8", "replace")
+    if "at 7:5:" not in top_err:
+        fail("conditional top diagnostic lost line mapping", extra=top_err)
+    NEG_COUNT += 1
+
+    # Headers without conditional directives still emit byte-identical output
+    # when conditionals wrap the same declarations with dead-branch noise.
+    for label, fixture, binding_id in [
+        ("HEADER", HEADER, "example.gen"),
+        ("AGG", AGG_HEADER, "example.agg"),
+        ("CALLBACK", CALLBACK_HEADER, "example.cbgen"),
+        ("GLOBALS", GLOBALS_HEADER, "example.globals"),
+        ("ARR", ARR_HEADER, "example.arr"),
+    ]:
+        plain_h = TMP / f"cond_stable_{label}.h"
+        plain_h.write_text(fixture)
+        plain_b = TMP / f"cond_stable_{label}.anlbind"
+        p1 = bindgen(plain_h, plain_b, link_name="stable",
+                     runtime_name=f"lib{label.lower()}.so",
+                     binding_id=binding_id)
+        if p1.returncode != 0:
+            fail(f"bindgen conditional stability {label} plain", p1)
+        wrapped_h = TMP / f"cond_wrapped_{label}.h"
+        wrapped_h.write_text(
+            "#if 0\n"
+            "int cond_stable_dead(void);\n"
+            "#endif\n"
+            f"#if 1\n{fixture}#endif\n")
+        wrapped_b = TMP / f"cond_wrapped_{label}.anlbind"
+        p2 = bindgen(wrapped_h, wrapped_b, link_name="stable",
+                     runtime_name=f"lib{label.lower()}.so",
+                     binding_id=binding_id)
+        if p2.returncode != 0:
+            fail(f"bindgen conditional stability {label} wrapped", p2)
+        if plain_b.read_bytes() != wrapped_b.read_bytes():
+            fail(f"bindgen conditional wrapping changed {label} output",
+                 extra=wrapped_b.read_text())
+        CHECK_COUNT += 1
+
+    # Real clang-compiled C header/library with conditional declarations:
+    # dynamic and static two-backend parity.
+    cdir = TMP / "cond_lib"
+    cdir.mkdir()
+    cheader = cdir / "condlib.h"
+    cheader.write_text(
+        "#include <stdint.h>\n"
+        "#ifndef CONDLIB_H\n"
+        "#define CONDLIB_H\n"
+        "#define COND_FEATURE_A 1\n"
+        "#define COND_LEVEL 3\n"
+        "#if defined(COND_FEATURE_A) && COND_LEVEL >= 2\n"
+        "int32_t cond_enabled(int32_t x);\n"
+        "#else\n"
+        "int32_t cond_disabled(int32_t x);\n"
+        "#endif\n"
+        "#ifdef COND_FEATURE_B\n"
+        "int32_t cond_b(int32_t x);\n"
+        "#elifdef COND_FEATURE_A\n"
+        "int32_t cond_from_a(int32_t x);\n"
+        "#endif\n"
+        "#if 0\n"
+        "int32_t cond_dead(int32_t x);\n"
+        "#if 1\n"
+        "int32_t cond_dead_nested(int32_t x);\n"
+        "#endif\n"
+        "#else\n"
+        "int32_t cond_live(int32_t x);\n"
+        "#endif\n"
+        "#if 'Z' - 'A' == 25\n"
+        "int32_t cond_char(int32_t x);\n"
+        "#endif\n"
+        "#endif\n")
+    csrc = cdir / "condlib.c"
+    csrc.write_text(
+        '#include "condlib.h"\n'
+        "int32_t cond_enabled(int32_t x) { return x + 1; }\n"
+        "int32_t cond_from_a(int32_t x) { return x * 2; }\n"
+        "int32_t cond_live(int32_t x) { return x + 3; }\n"
+        "int32_t cond_char(int32_t x) { return x + 42; }\n")
+    clib = cdir / "libcondlib.so"
+    cc = run([CLANG, "-shared", "-fPIC", "-std=c23", "-I", cdir, csrc,
+              "-o", clib])
+    if cc.returncode != 0:
+        fail("compile conditional C library", cc)
+    cobj = cdir / "condlib.o"
+    cc_obj = run([CLANG, "-c", "-O2", "-fPIC", "-std=c23", "-I", cdir, csrc,
+                  "-o", cobj])
+    if cc_obj.returncode != 0:
+        fail("compile conditional static C object", cc_obj)
+    cstatic = cdir / "libcondlib.a"
+    ar = run([AR, "rcs", cstatic, cobj])
+    if ar.returncode != 0:
+        fail("archive conditional C library", ar)
+    cbinding = TMP / "condlib.anlbind"
+    pb = bindgen(cheader, cbinding, link_name="condlib",
+                 runtime_name=str(clib), binding_id="example.condlib")
+    if pb.returncode != 0:
+        fail("bindgen conditional library positive", pb)
+    ctext = cbinding.read_text()
+    cfns = re.findall(r"^    \(fn ([a-z0-9_]+)\n", ctext, re.M)
+    if cfns != ["cond_char", "cond_enabled", "cond_from_a", "cond_live"]:
+        fail(f"unexpected conditional library functions: {cfns!r}",
+             extra=ctext)
+
+    capp = TMP / "condlib_app.anl"
+    capp.write_text('''(anl 1 (module condlib.app)
+  (fn main (params) (ret i32) (effects io alloc abort task)
+    (println (unsafe (call.extern example.condlib cond_enabled
+      (const i32 4))))
+    (println (unsafe (call.extern example.condlib cond_from_a
+      (const i32 4))))
+    (println (unsafe (call.extern example.condlib cond_live
+      (const i32 4))))
+    (println (unsafe (call.extern example.condlib cond_char
+      (const i32 4))))
+    (return (const i32 0))))
+''')
+    expected_out = b"5\n8\n7\n46\n"
+    chk = run([ANLANG, "ffi-check", ABI, cbinding, capp])
+    if chk.returncode != 0 or b"ffi check ok:" not in chk.stdout:
+        fail("ffi-check generated conditional binding", chk)
+    ir = run([ANLANG, "ffi-run", ABI, cbinding, capp])
+    if ir.returncode != 0 or ir.stderr or ir.stdout != expected_out + b"0\n":
+        fail("ffi-run generated conditional binding mismatch",
+             extra=f"stdout={ir.stdout!r}", proc=ir)
+    ll = TMP / "condlib_app.ll"
+    em = run([ANLANG, "ffi-emit-llvm", ABI, cbinding, capp, ll])
+    if em.returncode != 0 or em.stderr or not ll.exists():
+        fail("ffi-emit-llvm generated conditional binding", em)
+    exe = TMP / "condlib_app.bin"
+    cc2 = run([CLANG, "-O2", ll, "-o", exe, f"-L{cdir}", "-lcondlib",
+               f"-Wl,-rpath,{cdir}", "-lm", "-ldl"])
+    if cc2.returncode != 0 or cc2.stderr:
+        fail("clang link generated conditional binding IR", cc2)
+    rn = subprocess.run([str(exe)], cwd=str(ROOT), env=clean_env(),
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        timeout=60)
+    if rn.returncode != 0 or rn.stderr or rn.stdout != expected_out:
+        fail("native generated conditional binding mismatch",
+             extra=f"stdout={rn.stdout!r} expected={expected_out!r}")
+
+    static_exe = TMP / "condlib_app_static.bin"
+    cc_s = run([CLANG, "-O2", ll, cstatic, "-o", static_exe, "-lm",
+                "-ldl"])
+    if cc_s.returncode != 0 or cc_s.stderr:
+        fail("clang static link generated conditional binding IR", cc_s)
+    rns = subprocess.run([str(static_exe)], cwd=str(ROOT), env=clean_env(),
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         timeout=60)
+    if rns.returncode != 0 or rns.stderr or rns.stdout != expected_out:
+        fail("native static generated conditional binding mismatch",
+             extra=f"stdout={rns.stdout!r} expected={expected_out!r}")
     CHECK_COUNT += 1
 
 
@@ -3381,6 +3797,88 @@ def expect_rejections():
         ("macro_trailing_tokens",
          "#define M 1 2\nenum e { a = M };",
          "FORMAT", "unexpected token after macro expansion"),
+        ("cond_unterminated_if", "#if 1\nint f(void);",
+         "FORMAT", "unterminated conditional directive"),
+        ("cond_unterminated_ifdef", "#ifdef X\nint f(void);",
+         "FORMAT", "unterminated conditional directive"),
+        ("cond_unterminated_ifndef", "#ifndef X\nint f(void);",
+         "FORMAT", "unterminated conditional directive"),
+        ("cond_stray_endif", "#endif\nint f(void);",
+         "FORMAT", "unexpected #endif without matching #if"),
+        ("cond_stray_else", "#else\nint f(void);",
+         "FORMAT", "unexpected #else without matching #if"),
+        ("cond_stray_elif", "#elif 1\nint f(void);",
+         "FORMAT", "unexpected #elif without matching #if"),
+        ("cond_elif_after_else",
+         "#if 0\n#else\n#elif 1\n#endif\nint f(void);",
+         "FORMAT", "#elif after #else"),
+        ("cond_else_after_else",
+         "#if 0\n#else\n#else\n#endif\nint f(void);",
+         "FORMAT", "#else after #else"),
+        ("cond_if_missing_expr", "#if\n#endif\nint f(void);",
+         "FORMAT", "expected integer constant expression in conditional "
+                   "directive"),
+        ("cond_if_trailing_expr", "#if 1 2\n#endif\nint f(void);",
+         "FORMAT", "unexpected token after conditional directive expression"),
+        ("cond_if_bad_token", "#if 1 @\n#endif\nint f(void);",
+         "FORMAT", "unexpected character in constant expression"),
+        ("cond_if_missing_operand", "#if 1 +\n#endif\nint f(void);",
+         "FORMAT", "expected integer constant expression in conditional "
+                   "directive"),
+        ("cond_if_defined_missing", "#if defined\n#endif\nint f(void);",
+         "FORMAT", "expected identifier after defined in conditional "
+                   "directive"),
+        ("cond_if_defined_paren_missing",
+         "#if defined(1)\n#endif\nint f(void);",
+         "FORMAT", "expected identifier after 'defined(' in conditional "
+                   "directive"),
+        ("cond_if_defined_paren_unclosed",
+         "#if defined(X\n#endif\nint f(void);",
+         "FORMAT", "expected ')' after defined in conditional directive"),
+        ("cond_if_div_zero", "#if 1 / 0\n#endif\nint f(void);",
+         "E_TYPE_INVALID", "division by zero in constant expression"),
+        ("cond_if_mod_zero", "#if 1 % 0\n#endif\nint f(void);",
+         "E_TYPE_INVALID", "modulo by zero in constant expression"),
+        ("cond_if_bad_shift", "#if (1 << 64)\n#endif\nint f(void);",
+         "E_TYPE_INVALID", "shift count is out of range in constant "
+                           "expression"),
+        ("cond_if_neg_shift", "#if (1 << -1)\n#endif\nint f(void);",
+         "E_TYPE_INVALID", "shift count is out of range in constant "
+                           "expression"),
+        ("cond_if_div_overflow",
+         "#if (-9223372036854775807 - 1) / -1\n#endif\nint f(void);",
+         "E_TYPE_INVALID", "integer division overflow in constant expression"),
+        ("cond_if_sizeof", "#if sizeof(int) == 4\n#endif\nint f(void);",
+         "E_UNSUPPORTED", "sizeof is not supported"),
+        ("cond_if_cast", "#if (int)3\n#endif\nint f(void);",
+         "E_UNSUPPORTED", "casts are not supported"),
+        ("cond_if_float", "#if 1.5\n#endif\nint f(void);",
+         "E_UNSUPPORTED", "floating-point literals are not supported"),
+        ("cond_if_string", "#if \"x\"\n#endif\nint f(void);",
+         "E_UNSUPPORTED", "string literals are not supported"),
+        ("cond_if_function_like_macro",
+         "#define FN(x) ((x) + 1)\n#if FN(1)\n#endif\nint f(void);",
+         "FORMAT", "unexpected token after conditional directive expression"),
+        ("cond_if_too_deep",
+         "".join("#if 1\n" for _ in range(65)) +
+         "int f(void);\n" + "".join("#endif\n" for _ in range(65)),
+         "E_UNSUPPORTED", "conditional directive nesting exceeds limit of 64"),
+        ("cond_ifdef_missing_name", "#ifdef\n#endif\nint f(void);",
+         "FORMAT", "malformed #ifdef directive: expected macro name"),
+        ("cond_ifdef_invalid_name", "#ifdef 1X\n#endif\nint f(void);",
+         "FORMAT", "malformed #ifdef directive: invalid macro name"),
+        ("cond_ifdef_trailing", "#ifdef X extra\n#endif\nint f(void);",
+         "FORMAT", "malformed #ifdef directive: unexpected tokens after "
+                   "macro name"),
+        ("cond_ifndef_missing_name", "#ifndef\n#endif\nint f(void);",
+         "FORMAT", "malformed #ifndef directive: expected macro name"),
+        ("cond_elifdef_bad_name",
+         "#if 0\n#elifdef 1X\n#endif\nint f(void);",
+         "FORMAT", "malformed #elifdef directive: invalid macro name"),
+        ("cond_elifndef_trailing",
+         "#if 0\n#elifndef X extra\n#endif\nint f(void);",
+         "FORMAT", "malformed #elifndef directive: unexpected tokens after "
+                   "macro name"),
         ("struct_array_literal_overflow",
          "struct huge { int data[999999999999999999999999]; }; "
          "int f(struct huge h);",
@@ -3544,6 +4042,7 @@ try:
     expect_local_includes()
     expect_constant_expressions()
     expect_integer_macros()
+    expect_conditionals()
     expect_rejections()
 finally:
     shutil.rmtree(TMP, ignore_errors=True)

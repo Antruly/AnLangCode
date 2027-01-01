@@ -395,6 +395,10 @@ DOC_ASSERTIONS = [
             "对象式整数宏",
             "differing redefinition of macro",
             "macro expansion depth exceeds limit of 32",
+            "条件编译",
+            "unterminated conditional directive",
+            "conditional directive nesting exceeds limit of 64",
+            "unexpected token after conditional directive expression",
         ],
         "paths": [
             "tests/win_native_smoke.py",
