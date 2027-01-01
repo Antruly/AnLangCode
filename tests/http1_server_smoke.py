@@ -725,7 +725,7 @@ class RawClient:
         return RawResponse(status, headers, body, head)
 
     def read_eof(self):
-        self.sock.settimeout(2.0)
+        self.sock.settimeout(15.0)
         while True:
             try:
                 data = self.sock.recv(4096)

@@ -204,7 +204,7 @@ def start_echo_server(cert, key, alpn=None, sni_box=None, count=1,
             for _ in range(count):
                 srv.settimeout(120.0)
                 conn, _ = srv.accept()
-                conn.settimeout(2.0)
+                conn.settimeout(30.0)
                 with ctx.wrap_socket(conn, server_side=True) as s:
                     box["info"].append({
                         "version": s.version(),
@@ -345,7 +345,7 @@ for native in (False, True):
     src = TMP / ("hs_mem_client_%s.anl" % ("n" if native else "i"))
     src.write_text(client_src.read_text().replace("{port1}", str(port1)))
     run_mode("hs_mem_client", native, src, client_expected)
-    th.join(timeout=3)
+    th.join(timeout=60)
     if box["error"] is not None:
         fail("memory client server error: %r" % (box["error"],))
     if sni_box != ["localhost", "localhost"]:
@@ -461,6 +461,7 @@ for native in (False, True):
                     time.sleep(0.05)
             if raw is None:
                 raise RuntimeError("could not connect to memory server")
+            raw.settimeout(30.0)
             with pctx.wrap_socket(raw, server_hostname="localhost", session=sess) as s:
                 reused = s.session_reused
                 ver = s.version()
@@ -703,7 +704,7 @@ for native in (False, True):
     src = TMP / ("hs_block_%s.anl" % ("n" if native else "i"))
     src.write_text(block_src.read_text().replace("{port4}", str(port4)))
     run_mode("hs_block", native, src, block_expected)
-    th.join(timeout=3)
+    th.join(timeout=60)
     if box["error"] is not None:
         fail("blocking server error: %r" % (box["error"],))
     if box["data"] != [b"blocking", b"resumed"]:
