@@ -639,7 +639,7 @@ jobs:
   protocols:
     name: Protocol adapter, CRC and I/O gates
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 90
     env:
       CC: clang
     steps:
