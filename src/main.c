@@ -10349,6 +10349,7 @@ static int bindgen_command(int argc, char **argv) {
   options.c_abi = c_abi;
   options.runtime_name = runtime_name;
   options.link_name = link_name;
+  options.source_path = input;
   const char *source_text =
       source.data != NULL ? (const char *)source.data : "";
   g_diag_file = input;

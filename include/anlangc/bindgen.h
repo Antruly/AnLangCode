@@ -13,7 +13,8 @@ typedef struct anl_bindgen_options {
   const char *target;
   const char *c_abi;
   const char *runtime_name;
-  const char *link_name; /* optional */
+  const char *link_name;   /* optional */
+  const char *source_path; /* optional; base path for quoted #include lookup */
 } anl_bindgen_options;
 
 /*
@@ -37,7 +38,11 @@ typedef struct anl_bindgen_options {
  * unspecified arrays, pointer-to-array types, multidimensional array
  * parameters, array returns, arrays of function pointers, static or
  * initialized definitions, array or function-pointer globals, and function
- * definitions are rejected with diagnostics.
+ * definitions are rejected with diagnostics. Quoted local `#include "..."`
+ * directives are resolved relative to the including header (when
+ * `source_path` is provided), expanded once per canonical file identity, and
+ * inlined before parsing; system includes and all macro/conditional
+ * directives are still skipped without expansion.
  */
 anl_status anl_bindgen_header(anl_arena *arena, const char *source,
                               size_t length,

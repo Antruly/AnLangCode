@@ -10,8 +10,11 @@ arrays), function-pointer/callback typedefs, direct callback parameters,
 callback struct fields and real C callback link/run coverage, file-scope C
 global variable declarations (mutable/immutable scalars, pointers, enums,
 structs and unions, typedef-const and pointer-const mutability, multiple
-declarators, tentative declarations and opaque-pointer globals), aggregate/
-typedef/global headers compiled by clang and consumed through
+declarators, tentative declarations and opaque-pointer globals), quoted local
+`#include "..."` resolution (nested/subdirectory/relative and system includes,
+include-once cycles, depth/size limits, malformed/absolute/missing include
+diagnostics, included-file locations), aggregate/typedef/global headers
+compiled by clang and consumed through
 `ffi-check`/`ffi-run`/`ffi-emit-llvm` (dynamic and static archive links,
 interpreter/native parity), tampered `.anlbind` contract/ABI/layout/symbol/
 enum/field/callback/global-metadata rejections, and explicit rejections for
@@ -2276,6 +2279,373 @@ def expect_globals():
                "E_TYPE_MISMATCH", "operand type does not match")
 
 
+def expect_local_includes():
+    global CHECK_COUNT, NEG_COUNT
+    incdir = TMP / "includes"
+    (incdir / "sub").mkdir(parents=True)
+    (incdir / "defs.h").write_text(
+        "#include <stdint.h>\n"
+        "/* #include \"missing_in_comment.h\" */\n"
+        "typedef struct inc_pair {\n"
+        "  int32_t a;\n"
+        "  int32_t b;\n"
+        "} inc_pair;\n"
+        "typedef enum inc_mode {\n"
+        "  inc_fast = 1,\n"
+        "  inc_slow = 2\n"
+        "} inc_mode;\n"
+        "extern int32_t inc_counter;\n"
+        "int32_t inc_pair_sum(inc_pair p);\n"
+        "int32_t inc_mode_value(inc_mode m);\n")
+    (incdir / "sub" / "ops.h").write_text(
+        '#include "../defs.h"\n'
+        "int32_t inc_bump(int32_t delta);\n"
+        "int32_t inc_read_counter(void);\n")
+    header = incdir / "inc_api.h"
+    header.write_text(
+        "#include <stdio.h>\n"
+        "// #include \"missing_in_line_comment.h\"\n"
+        "# include \"sub/ops.h\"\n"
+        "#  include \"defs.h\"\n"
+        "int32_t inc_pair_sum2(inc_pair p);\n")
+    src = TMP / "inc.c"
+    src.write_text(
+        '#include "inc_api.h"\n'
+        "int32_t inc_counter = 5;\n"
+        "int32_t inc_pair_sum(inc_pair p) { return p.a + p.b; }\n"
+        "int32_t inc_mode_value(inc_mode m) { return (int32_t)m; }\n"
+        "int32_t inc_bump(int32_t delta) {\n"
+        "  inc_counter += delta;\n"
+        "  return inc_counter;\n"
+        "}\n"
+        "int32_t inc_read_counter(void) { return inc_counter; }\n"
+        "int32_t inc_pair_sum2(inc_pair p) { return p.a * 10 + p.b; }\n")
+    lib = TMP / "libinc.so"
+    cc = run([CLANG, "-shared", "-fPIC", "-std=c23", "-I", incdir, src,
+              "-o", lib])
+    if cc.returncode != 0:
+        fail("compile local include C library", cc)
+    obj = TMP / "inc.o"
+    cc_obj = run([CLANG, "-c", "-O2", "-fPIC", "-std=c23", "-I", incdir, src,
+                  "-o", obj])
+    if cc_obj.returncode != 0:
+        fail("compile local include static C object", cc_obj)
+    static_lib = TMP / "libinc.a"
+    ar = run([AR, "rcs", static_lib, obj])
+    if ar.returncode != 0:
+        fail("archive local include C library", ar)
+
+    binding = TMP / "inc.anlbind"
+    p = bindgen(header, binding, link_name="inc", runtime_name=str(lib),
+                binding_id="example.inc")
+    if p.returncode != 0:
+        fail("bindgen local includes positive", p)
+    text = binding.read_text()
+    type_names = re.findall(
+        r"^    \(type (?:struct|union|enum|opaque) ([a-z0-9_]+)", text, re.M)
+    if type_names != ["inc_mode", "inc_pair"]:
+        fail(f"unexpected included type set/order: {type_names!r}",
+             extra=text)
+    fn_names = re.findall(r"^    \(fn ([a-z0-9_]+)\n", text, re.M)
+    expected_fns = ["inc_bump", "inc_mode_value", "inc_pair_sum",
+                    "inc_pair_sum2", "inc_read_counter"]
+    if fn_names != expected_fns:
+        fail(f"unexpected included function set/order: {fn_names!r}",
+             extra=text)
+    global_names = re.findall(r"^    \(global ([a-z0-9_]+)\n", text, re.M)
+    if global_names != ["inc_counter"]:
+        fail(f"unexpected included global set/order: {global_names!r}",
+             extra=text)
+    expect_global_block(text, "inc_counter", "c-int32", "true")
+    if "(type enum inc_mode\n" not in text or "inc_slow 2" not in text:
+        fail("included enum declaration missing", extra=text)
+    if "(field a c-int32)" not in text or "(field b c-int32)" not in text:
+        fail("included struct fields missing", extra=text)
+    CHECK_COUNT += 1
+
+    # Flattening the same declarations manually produces identical bytes.
+    flat = TMP / "inc_flat.h"
+    flat.write_text(
+        "typedef struct inc_pair {\n"
+        "  int32_t a;\n"
+        "  int32_t b;\n"
+        "} inc_pair;\n"
+        "typedef enum inc_mode {\n"
+        "  inc_fast = 1,\n"
+        "  inc_slow = 2\n"
+        "} inc_mode;\n"
+        "extern int32_t inc_counter;\n"
+        "int32_t inc_pair_sum(inc_pair p);\n"
+        "int32_t inc_mode_value(inc_mode m);\n"
+        "int32_t inc_bump(int32_t delta);\n"
+        "int32_t inc_read_counter(void);\n"
+        "int32_t inc_pair_sum2(inc_pair p);\n")
+    flat_binding = TMP / "inc_flat.anlbind"
+    pf = bindgen(flat, flat_binding, link_name="inc",
+                 runtime_name=str(lib), binding_id="example.inc")
+    if pf.returncode != 0:
+        fail("bindgen flattened local include header", pf)
+    if flat_binding.read_bytes() != binding.read_bytes():
+        fail("local include expansion differs from flattened header",
+             extra=flat_binding.read_text())
+
+    app = TMP / "inc_app.anl"
+    app.write_text('''(anl 1 (module inc.app)
+  (fn main (params) (ret i32) (effects io alloc abort task)
+    (println (unsafe (call.extern example.inc inc_pair_sum
+      (ffi.make example.inc inc_pair
+        (field a (const i32 3)) (field b (const i32 4))))))
+    (println (unsafe (call.extern example.inc inc_mode_value
+      (const i32 2))))
+    (println (unsafe (extern.global.get example.inc inc_counter)))
+    (println (unsafe (call.extern example.inc inc_bump (const i32 7))))
+    (println (unsafe (call.extern example.inc inc_read_counter)))
+    (unsafe (extern.global.set example.inc inc_counter (const i32 11)))
+    (println (unsafe (call.extern example.inc inc_pair_sum2
+      (ffi.make example.inc inc_pair
+        (field a (const i32 2)) (field b (const i32 5))))))
+    (return (const i32 0))))
+''')
+    expected = b"7\n2\n5\n12\n12\n25\n"
+    chk = run([ANLANG, "ffi-check", ABI, binding, app])
+    if chk.returncode != 0 or b"ffi check ok:" not in chk.stdout:
+        fail("ffi-check generated local include binding", chk)
+    ir = run([ANLANG, "ffi-run", ABI, binding, app])
+    if ir.returncode != 0 or ir.stderr or ir.stdout != expected + b"0\n":
+        fail("ffi-run generated local include binding mismatch",
+             extra=f"stdout={ir.stdout!r} expected={expected + b'0' + bytes([10])!r}",
+             proc=ir)
+    ll = TMP / "inc_app.ll"
+    em = run([ANLANG, "ffi-emit-llvm", ABI, binding, app, ll])
+    if em.returncode != 0 or em.stderr or not ll.exists():
+        fail("ffi-emit-llvm generated local include binding", em)
+    exe = TMP / "inc_app.bin"
+    cc = run([CLANG, "-O2", ll, "-o", exe, f"-L{TMP}", "-linc",
+              f"-Wl,-rpath,{TMP}", "-lm", "-ldl"])
+    if cc.returncode != 0 or cc.stderr:
+        fail("clang link generated local include binding IR", cc)
+    rn = subprocess.run([str(exe)], cwd=str(ROOT), env=clean_env(),
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        timeout=60)
+    if rn.returncode != 0 or rn.stderr or rn.stdout != expected:
+        fail("native generated local include binding mismatch",
+             extra=f"stdout={rn.stdout!r} expected={expected!r}")
+    static_exe = TMP / "inc_app_static.bin"
+    cc_s = run([CLANG, "-O2", ll, static_lib, "-o", static_exe, "-lm",
+                "-ldl"])
+    if cc_s.returncode != 0 or cc_s.stderr:
+        fail("clang static link generated local include binding IR", cc_s)
+    rns = subprocess.run([str(static_exe)], cwd=str(ROOT), env=clean_env(),
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         timeout=60)
+    if rns.returncode != 0 or rns.stderr or rns.stdout != expected:
+        fail("native static generated local include binding mismatch",
+             extra=f"stdout={rns.stdout!r} expected={expected!r}")
+    CHECK_COUNT += 1
+
+    # Mutual include cycles and self-includes skip already-seen files once.
+    cyc = TMP / "inc_cycle"
+    cyc.mkdir()
+    (cyc / "cycle_a.h").write_text(
+        '#include "cycle_b.h"\n'
+        "int cycle_a_fn(void);\n")
+    (cyc / "cycle_b.h").write_text(
+        '#include "cycle_a.h"\n'
+        "int cycle_b_fn(void);\n")
+    cyc_binding = TMP / "cycle.anlbind"
+    pc = bindgen(cyc / "cycle_a.h", cyc_binding, binding_id="example.cycle")
+    if pc.returncode != 0:
+        fail("bindgen mutual include cycle", pc)
+    cyc_text = cyc_binding.read_text()
+    cyc_fns = re.findall(r"^    \(fn ([a-z0-9_]+)\n", cyc_text, re.M)
+    if cyc_fns != ["cycle_a_fn", "cycle_b_fn"]:
+        fail(f"unexpected cycle include functions: {cyc_fns!r}",
+             extra=cyc_text)
+    if cyc_text.count("cycle_a_fn") != 2 or cyc_text.count("cycle_b_fn") != 2:
+        fail("cycle include emitted duplicate declarations", extra=cyc_text)
+    self_h = cyc / "self.h"
+    self_h.write_text('#include "self.h"\nint self_fn(void);\n')
+    pself = bindgen(self_h, None, binding_id="example.self")
+    if pself.returncode != 0:
+        fail("bindgen self include", pself)
+    self_text = pself.stdout.decode()
+    if re.findall(r"^    \(fn ([a-z0-9_]+)\n", self_text, re.M) != ["self_fn"]:
+        fail("self include emitted duplicate function", extra=self_text)
+    CHECK_COUNT += 1
+
+    # System includes stay skipped and do not resolve local same-name files.
+    sysdir = TMP / "inc_sys"
+    sysdir.mkdir()
+    (sysdir / "stdio.h").write_text("int local_stdio_fn(void);\n")
+    sysh = sysdir / "sys_main.h"
+    sysh.write_text("#include <stdio.h>\nint real_sys_fn(void);\n")
+    psys = bindgen(sysh, None, binding_id="example.sys")
+    if psys.returncode != 0:
+        fail("bindgen system include skipped", psys)
+    sys_text = psys.stdout.decode()
+    sys_fns = re.findall(r"^    \(fn ([a-z0-9_]+)\n", sys_text, re.M)
+    if sys_fns != ["real_sys_fn"]:
+        fail(f"system include unexpectedly resolved local file: {sys_fns!r}",
+             extra=sys_text)
+    CHECK_COUNT += 1
+
+    # Quoted includes are unconditional (no #if evaluation): an include inside
+    # `#if 0` is still inlined, matching the documented simple preprocessing.
+    if0 = TMP / "inc_if0.h"
+    if0.write_text(
+        '#if 0\n#include "includes/defs.h"\n#endif\n'
+        "int32_t if0_use(inc_pair p);\n")
+    pif0 = bindgen(if0, None, binding_id="example.if0")
+    if pif0.returncode != 0:
+        fail("bindgen quoted include inside #if 0", pif0)
+    if "(fn if0_use" not in pif0.stdout.decode():
+        fail("quoted include inside #if 0 was not inlined", proc=pif0)
+    CHECK_COUNT += 1
+
+    negdir = TMP / "inc_negative"
+    negdir.mkdir()
+    (negdir / "ok.h").write_text("int ok_fn(void);\n")
+    (negdir / "dup_fn_a.h").write_text("int dup_fn(void);\n")
+    (negdir / "dup_fn_b.h").write_text("int dup_fn(void);\n")
+    (negdir / "dup_td_a.h").write_text("typedef int dup_alias;\n")
+    (negdir / "dup_td_b.h").write_text("typedef int dup_alias;\n")
+    (negdir / "dup_g_a.h").write_text("extern int dup_global;\n")
+    (negdir / "dup_g_b.h").write_text("extern int dup_global;\n")
+    (negdir / "badname.h").write_text("int BadIncluded(void);\n")
+
+    def inc_reject(label, header_text, code, needle):
+        hpath = negdir / f"{label}.h"
+        hpath.write_text(header_text)
+        out = TMP / f"inc_neg_{label}.anlbind"
+        r = bindgen(hpath, out)
+        if r.returncode != 1:
+            fail(f"bindgen include negative {label}: expected exit 1", r)
+        err = r.stderr.decode("utf-8", "replace")
+        if code not in err or needle not in err:
+            fail(f"bindgen include negative {label}: missing {code}/{needle}",
+                 r)
+        if out.exists():
+            fail(f"bindgen include negative {label}: wrote output on rejection")
+        return err
+
+    err = inc_reject("missing", '#include "nope_missing.h"\nint f(void);\n',
+                     "IO [FFI]", "cannot read quoted include 'nope_missing.h'")
+    NEG_COUNT += 1
+    abs_path = str((incdir / "defs.h").resolve())
+    inc_reject("absolute", f'#include "{abs_path}"\nint f(void);\n',
+               "E_UNSUPPORTED", "absolute quoted include path")
+    NEG_COUNT += 1
+    for label, text in [
+        ("malformed_bare", "#include\nint f(void);\n"),
+        ("malformed_unterminated_quote",
+         '#include "unterminated.h\nint f(void);\n'),
+        ("malformed_trailing",
+         '#include "ok.h" trailing\nint f(void);\n'),
+        ("malformed_unterminated_angle",
+         "#include <stdio.h\nint f(void);\n"),
+        ("malformed_empty", '#include ""\nint f(void);\n'),
+        ("malformed_control",
+         '#include "bad\x01name.h"\nint f(void);\n'),
+    ]:
+        needles = {
+            "malformed_bare": "malformed #include directive",
+            "malformed_unterminated_quote": "unterminated quoted include path",
+            "malformed_trailing": "unexpected tokens after #include",
+            "malformed_unterminated_angle":
+                "unterminated angle-bracket include",
+            "malformed_empty": "empty quoted include path",
+            "malformed_control": "invalid character in quoted include path",
+        }
+        inc_reject(label, text, "FORMAT", needles[label])
+        NEG_COUNT += 1
+
+    # Include once prevents duplicate declarations from repeated includes, but
+    # distinct headers declaring the same names still fail stably.
+    for label, text, code, needle in [
+        ("dup_function",
+         '#include "dup_fn_a.h"\n#include "dup_fn_b.h"\n',
+         "E_FFI_ABI", "duplicate function declaration 'dup_fn'"),
+        ("dup_typedef",
+         '#include "dup_td_a.h"\n#include "dup_td_b.h"\n',
+         "E_FFI_ABI", "duplicate typedef 'dup_alias'"),
+        ("dup_global",
+         '#include "dup_g_a.h"\n#include "dup_g_b.h"\n',
+         "E_FFI_ABI", "duplicate global declaration 'dup_global'"),
+    ]:
+        inc_reject(label, text, code, needle)
+        NEG_COUNT += 1
+
+    # Included-file diagnostics mention the file/line/column while top-level
+    # diagnostics after an include still map to the original header location.
+    err = inc_reject("upper_included",
+                     '#include "badname.h"\nint f(void);\n',
+                     "E_FFI_ABI", "lowercase identifier")
+    if "badname.h:1:5:" not in err:
+        fail("included diagnostic missing file:line:column", extra=err)
+    NEG_COUNT += 1
+    err = inc_reject("top_after_include",
+                     '#include "ok.h"\nint BadAfter(void);\n',
+                     "E_FFI_ABI", "lowercase identifier")
+    if "at 2:5:" not in err:
+        fail("top-level diagnostic after include lost line mapping",
+             extra=err)
+    NEG_COUNT += 1
+
+    # Nesting limit: depth 32 is accepted, depth 33 is rejected.
+    def write_chain(dir_path, count, final_decl):
+        dir_path.mkdir(parents=True, exist_ok=True)
+        for idx in range(count):
+            if idx + 1 < count:
+                body = f'#include "d{idx + 1}.h"\n'
+            else:
+                body = final_decl + "\n"
+            (dir_path / f"d{idx}.h").write_text(body)
+        mainh = dir_path / "main.h"
+        mainh.write_text('#include "d0.h"\n')
+        return mainh
+
+    deep_ok_dir = TMP / "inc_deep_ok"
+    deep_ok_main = write_chain(deep_ok_dir, 32,
+                               "int deep_ok_fn(void);")
+    pdeep = bindgen(deep_ok_main, None, binding_id="example.deep")
+    if pdeep.returncode != 0:
+        fail("bindgen include depth 32", pdeep)
+    if "(fn deep_ok_fn" not in pdeep.stdout.decode():
+        fail("bindgen include depth 32 missing leaf declaration", proc=pdeep)
+    CHECK_COUNT += 1
+    deep_bad_dir = TMP / "inc_deep_bad"
+    deep_bad_main = write_chain(deep_bad_dir, 33,
+                                "int deep_bad_fn(void);")
+    bad_out = TMP / "inc_deep_bad.anlbind"
+    pb = bindgen(deep_bad_main, bad_out)
+    if pb.returncode != 1:
+        fail("bindgen include depth 33: expected exit 1", pb)
+    err = pb.stderr.decode("utf-8", "replace")
+    if "E_UNSUPPORTED" not in err or "nesting exceeds limit" not in err:
+        fail("bindgen include depth 33: missing depth diagnostic", pb)
+    if bad_out.exists():
+        fail("bindgen include depth 33: wrote output on rejection")
+    NEG_COUNT += 1
+
+    # Total input size limit rejects oversized include inputs without output.
+    big_dir = TMP / "inc_big"
+    big_dir.mkdir()
+    big_file = big_dir / "over.h"
+    big_file.write_text("/*" + ("x" * (16 * 1024 * 1024 + 64)) + "*/\n")
+    big_main = big_dir / "big.h"
+    big_main.write_text('#include "over.h"\nint big_fn(void);\n')
+    big_out = TMP / "inc_big.anlbind"
+    pbig = bindgen(big_main, big_out)
+    if pbig.returncode != 1:
+        fail("bindgen include total size limit: expected exit 1", pbig)
+    err = pbig.stderr.decode("utf-8", "replace")
+    if "E_UNSUPPORTED" not in err or "input size exceeds limit" not in err:
+        fail("bindgen include total size limit: missing diagnostic", pbig)
+    if big_out.exists():
+        fail("bindgen include total size limit: wrote output on rejection")
+    NEG_COUNT += 1
+
+
 def expect_rejections():
     global NEG_COUNT
     cases = [
@@ -2677,6 +3047,7 @@ try:
     expect_callback_consumption(cb_binding, cb_lib, cb_static)
     expect_arrays_and_pointers()
     expect_globals()
+    expect_local_includes()
     expect_rejections()
 finally:
     shutil.rmtree(TMP, ignore_errors=True)

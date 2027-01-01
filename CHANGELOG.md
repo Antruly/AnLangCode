@@ -11,6 +11,29 @@ conventional commit subjects.
 
 ### Added
 
+- Offline C header bindgen local quoted `#include` resolution (ABI-01 / issue
+  #109; `src/ffi/bindgen.c`, `include/anlangc/bindgen.h`, `src/main.c`,
+  `tests/bindgen_smoke.py`): `anlangc bindgen` now resolves quoted local
+  `#include "relative.h"` directives relative to the directory of the including
+  header, recursively inlines them in inclusion order, supports nested chains,
+  subdirectories and `..`, and applies include-once semantics by canonical
+  `realpath` so repeated includes, self-includes and mutual cycles skip already
+  expanded files without duplicate declarations or diagnostics. Absolute paths
+  are rejected, nesting is limited to 32 levels and total input to 16 MiB with
+  stable `E_UNSUPPORTED` diagnostics; missing/unreadable includes report `IO`,
+  malformed include syntax reports `FORMAT`, and rejections write no output
+  artifact. System `#include <...>` directives, macros and conditional
+  directives are still skipped without expansion (quoted includes are
+  unconditionally inlined, including inside `#if 0`). Diagnostics in included
+  files carry a `file:line:column:` prefix while top-level diagnostics keep
+  their original header line/column, and headers without quoted includes emit
+  byte-identical `.anlbind` output. `tests/bindgen_smoke.py` adds a clang-built
+  include library exercised through `ffi-check`/`ffi-run`/`ffi-emit-llvm` with
+  dynamic and static archive links, flattened-header byte identity, cycle and
+  system-include checks, depth/size boundaries and include rejection negatives;
+  `docs/C_FFI.md`, `docs/ANLBIND_FORMAT.md`, `docs/AI_TOOLING.md`,
+  `docs/LANGUAGE_COMPLETION.md`, `BACKLOG_AUDIT.md`, skills and
+  `CHANGELOG.md` are updated.
 - Offline C header bindgen global variable declarations (ABI-01 / issue #109;
   `src/ffi/bindgen.c`, `src/ffi/ffi.c`, `tests/bindgen_smoke.py`): `anlangc
   bindgen` now parses file-scope C variable declarations (`extern` optional,

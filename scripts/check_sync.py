@@ -152,7 +152,8 @@ if not (ROOT / "tests" / "bindgen_smoke.py").is_file():
     errors.append("tests/bindgen_smoke.py missing")
 for label, text in (("docs/C_FFI.md", (ROOT / "docs" / "C_FFI.md").read_text()),):
     for needle in ("anlangc bindgen", "make bindgen-test",
-                   "tests/bindgen_smoke.py", "BINDGEN_OK"):
+                   "tests/bindgen_smoke.py", "BINDGEN_OK",
+                   "本地引号 `#include`", "include-once", "16 MiB"):
         if needle not in text:
             errors.append(f"{label} missing {needle!r}")
 if ("make ffi-aggregate-test" not in ai_doc or

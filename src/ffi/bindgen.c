@@ -1,6 +1,7 @@
 #include "anlangc/bindgen.h"
 #include "anlangc/arena.h"
 #include "anlangc/checked.h"
+#include "anlangc/win_compat.h"
 
 #include <limits.h>
 #include <stdarg.h>
@@ -186,6 +187,32 @@ static const bg_scalar_info *bg_scalar_lookup(const char *name) {
   return NULL;
 }
 
+typedef struct bg_src_seg {
+  size_t exp_start;
+  size_t exp_end;
+  bool top_level;
+  size_t orig_offset;
+  const char *path;
+  size_t line;
+  size_t col;
+  size_t anchor;
+} bg_src_seg;
+
+#define BG_INCLUDE_MAX_DEPTH 32u
+#define BG_INCLUDE_MAX_BYTES (16u * 1024u * 1024u)
+
+typedef struct bg_include_state {
+  anl_buf out;
+  bg_src_seg *segs;
+  size_t seg_count;
+  size_t seg_cap;
+  const char **visited;
+  size_t visited_count;
+  size_t visited_cap;
+  size_t total_bytes;
+  const char *source_path;
+} bg_include_state;
+
 typedef struct bg_parser {
   anl_arena *arena;
   const char *src;
@@ -210,6 +237,10 @@ typedef struct bg_parser {
   bg_global *globals;
   size_t global_count;
   size_t global_cap;
+  const char *orig_src;
+  size_t orig_len;
+  bg_src_seg *segments;
+  size_t segment_count;
 } bg_parser;
 
 static void *bg_alloc(bg_parser *p, size_t count, size_t size) {
@@ -228,27 +259,19 @@ static void *bg_alloc(bg_parser *p, size_t count, size_t size) {
   return memory;
 }
 
-static bool bg_fail(bg_parser *p, size_t start, size_t end,
-                    anl_diag_code code, const char *fmt, ...) {
+static bool bg_emit_diag_raw(bg_parser *p, size_t start, size_t end,
+                             anl_diag_code code, const char *message,
+                             size_t message_len) {
   if (!p->failed && p->diags != NULL) {
-    char tmp[512];
-    va_list args;
-    va_start(args, fmt);
-    int written = vsnprintf(tmp, sizeof tmp, fmt, args);
-    va_end(args);
-    if (written < 0) {
-      written = 0;
-    }
-    if ((size_t)written >= sizeof tmp) {
-      written = (int)sizeof tmp - 1;
-    }
-    char *message =
-        (char *)anl_arena_alloc(p->arena, (size_t)written + 1u, 1u);
-    if (message == NULL) {
+    char *copy =
+        (char *)anl_arena_alloc(p->arena, message_len + 1u, 1u);
+    if (copy == NULL) {
       p->oom = true;
     } else {
-      memcpy(message, tmp, (size_t)written);
-      message[written] = '\0';
+      if (message_len > 0u) {
+        memcpy(copy, message, message_len);
+      }
+      copy[message_len] = '\0';
       anl_diag diag;
       memset(&diag, 0, sizeof diag);
       diag.code = code;
@@ -256,13 +279,146 @@ static bool bg_fail(bg_parser *p, size_t start, size_t end,
       diag.node = (size_t)-1;
       diag.span.start = start;
       diag.span.end = end;
-      diag.message = message;
+      diag.message = copy;
       if (!anl_diag_list_push(p->diags, diag)) {
         p->oom = true;
       }
     }
   }
   p->failed = true;
+  return false;
+}
+
+static const bg_src_seg *bg_find_segment(bg_parser *p, size_t offset,
+                                         size_t *seg_offset) {
+  for (size_t i = 0; i < p->segment_count; ++i) {
+    const bg_src_seg *seg = &p->segments[i];
+    if (offset >= seg->exp_start && offset < seg->exp_end) {
+      *seg_offset = offset - seg->exp_start;
+      return seg;
+    }
+  }
+  if (p->segment_count > 0u) {
+    const bg_src_seg *seg = &p->segments[p->segment_count - 1u];
+    if (offset >= seg->exp_end) {
+      *seg_offset = seg->exp_end - seg->exp_start;
+      return seg;
+    }
+  }
+  return NULL;
+}
+
+static bool bg_fail(bg_parser *p, size_t start, size_t end,
+                    anl_diag_code code, const char *fmt, ...) {
+  if (!p->failed) {
+    char body[512];
+    va_list args;
+    va_start(args, fmt);
+    int written = vsnprintf(body, sizeof body, fmt, args);
+    va_end(args);
+    if (written < 0) {
+      written = 0;
+    }
+    if ((size_t)written >= sizeof body) {
+      written = (int)sizeof body - 1;
+    }
+    size_t mapped_start = start;
+    size_t mapped_end = end;
+    const bg_src_seg *seg = NULL;
+    size_t seg_offset = 0;
+    if (p->segment_count > 0u) {
+      seg = bg_find_segment(p, start, &seg_offset);
+      if (seg != NULL) {
+        const size_t seg_len = seg->exp_end - seg->exp_start;
+        const size_t tail = end > start ? end - start : 0u;
+        const size_t end_offset =
+            seg_offset + (tail > seg_len - seg_offset ? seg_len - seg_offset
+                                                      : tail);
+        if (seg->top_level) {
+          mapped_start = seg->orig_offset + seg_offset;
+          mapped_end = seg->orig_offset + end_offset;
+          if (mapped_start > p->orig_len) {
+            mapped_start = p->orig_len;
+          }
+          if (mapped_end > p->orig_len) {
+            mapped_end = p->orig_len;
+          }
+        } else {
+          mapped_start = seg->anchor;
+          mapped_end = seg->anchor;
+        }
+      }
+    }
+    char full[1024];
+    const char *message = body;
+    size_t message_len = (size_t)written;
+    if (seg != NULL && !seg->top_level) {
+      size_t line = seg->line;
+      size_t col = seg->col;
+      const size_t limit = seg->exp_start + seg_offset;
+      for (size_t k = seg->exp_start; k < limit && k < p->len; ++k) {
+        if (p->src[k] == '\n') {
+          line += 1u;
+          col = 1u;
+        } else {
+          col += 1u;
+        }
+      }
+      const char *path = seg->path != NULL ? seg->path : "<include>";
+      int n = snprintf(full, sizeof full, "%s:%zu:%zu: %s", path, line, col,
+                       body);
+      if (n < 0) {
+        n = 0;
+      }
+      if ((size_t)n >= sizeof full) {
+        n = (int)sizeof full - 1;
+      }
+      message = full;
+      message_len = (size_t)n;
+    }
+    bg_emit_diag_raw(p, mapped_start, mapped_end, code, message, message_len);
+  } else {
+    p->failed = true;
+  }
+  return false;
+}
+
+static bool bg_pre_fail(bg_parser *p, bool top_level, const char *path,
+                        size_t line, size_t col, size_t span_start,
+                        size_t span_end, anl_diag_code code, const char *fmt,
+                        ...) {
+  if (!p->failed) {
+    char body[512];
+    va_list args;
+    va_start(args, fmt);
+    int written = vsnprintf(body, sizeof body, fmt, args);
+    va_end(args);
+    if (written < 0) {
+      written = 0;
+    }
+    if ((size_t)written >= sizeof body) {
+      written = (int)sizeof body - 1;
+    }
+    char full[1024];
+    const char *message = body;
+    size_t message_len = (size_t)written;
+    if (!top_level) {
+      const char *shown = path != NULL ? path : "<include>";
+      int n = snprintf(full, sizeof full, "%s:%zu:%zu: %s", shown, line, col,
+                       body);
+      if (n < 0) {
+        n = 0;
+      }
+      if ((size_t)n >= sizeof full) {
+        n = (int)sizeof full - 1;
+      }
+      message = full;
+      message_len = (size_t)n;
+    }
+    bg_emit_diag_raw(p, span_start, span_end, code, message, message_len);
+  } else {
+    p->failed = true;
+  }
   return false;
 }
 
@@ -277,6 +433,536 @@ static char *bg_strndup(bg_parser *p, const char *text, size_t length) {
   }
   copy[length] = '\0';
   return copy;
+}
+
+static void bg_pos_advance(const char *s, size_t from, size_t to,
+                           size_t *line, size_t *col) {
+  for (size_t i = from; i < to; ++i) {
+    if (s[i] == '\n') {
+      *line += 1u;
+      *col = 1u;
+    } else {
+      *col += 1u;
+    }
+  }
+}
+
+static bool bg_visited_has(const bg_include_state *st, const char *path) {
+  for (size_t i = 0; i < st->visited_count; ++i) {
+    if (strcmp(st->visited[i], path) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool bg_visited_add(bg_parser *p, bg_include_state *st,
+                           const char *path) {
+  if (st->visited_count == st->visited_cap) {
+    const size_t new_cap =
+        st->visited_cap == 0u ? 8u : st->visited_cap * 2u;
+    const char **grown =
+        (const char **)bg_alloc(p, new_cap, sizeof(const char *));
+    if (grown == NULL) {
+      return false;
+    }
+    if (st->visited_count > 0u) {
+      memcpy(grown, st->visited, st->visited_count * sizeof(const char *));
+    }
+    st->visited = grown;
+    st->visited_cap = new_cap;
+  }
+  st->visited[st->visited_count++] = path;
+  return true;
+}
+
+static bool bg_copy_slice(bg_parser *p, bg_include_state *st,
+                          const char *data, size_t start, size_t end,
+                          bool top_level, const char *path, size_t line,
+                          size_t col, size_t anchor) {
+  if (end <= start) {
+    return true;
+  }
+  const size_t exp_start = st->out.len;
+  if (!anl_buf_append(&st->out, data + start, end - start)) {
+    p->oom = true;
+    return false;
+  }
+  if (st->seg_count == st->seg_cap) {
+    const size_t new_cap = st->seg_cap == 0u ? 8u : st->seg_cap * 2u;
+    bg_src_seg *grown =
+        (bg_src_seg *)bg_alloc(p, new_cap, sizeof(bg_src_seg));
+    if (grown == NULL) {
+      return false;
+    }
+    if (st->seg_count > 0u) {
+      memcpy(grown, st->segs, st->seg_count * sizeof(bg_src_seg));
+    }
+    st->segs = grown;
+    st->seg_cap = new_cap;
+  }
+  bg_src_seg *seg = &st->segs[st->seg_count++];
+  seg->exp_start = exp_start;
+  seg->exp_end = st->out.len;
+  seg->top_level = top_level;
+  seg->orig_offset = start;
+  seg->path = path;
+  seg->line = line;
+  seg->col = col;
+  seg->anchor = anchor;
+  return true;
+}
+
+static bool bg_append_separator(bg_parser *p, bg_include_state *st) {
+  if (st->out.len > 0u &&
+      st->out.data[st->out.len - 1u] != (unsigned char)'\n') {
+    if (!anl_buf_append_byte(&st->out, (unsigned char)'\n')) {
+      p->oom = true;
+      return false;
+    }
+    if (st->seg_count > 0u) {
+      st->segs[st->seg_count - 1u].exp_end = st->out.len;
+    }
+  }
+  return true;
+}
+
+typedef enum bg_read_result {
+  BG_READ_OK = 0,
+  BG_READ_IO,
+  BG_READ_TOO_BIG,
+  BG_READ_OOM
+} bg_read_result;
+
+static bg_read_result bg_read_limited(const char *path, size_t max_bytes,
+                                      anl_buf *out) {
+  FILE *file = fopen(path, "rb");
+  if (file == NULL) {
+    return BG_READ_IO;
+  }
+  unsigned char chunk[4096];
+  for (;;) {
+    size_t got = fread(chunk, 1u, sizeof chunk, file);
+    if (got > 0u) {
+      if (out->len > max_bytes || got > max_bytes - out->len) {
+        (void)fclose(file);
+        return BG_READ_TOO_BIG;
+      }
+      if (!anl_buf_append(out, chunk, got)) {
+        (void)fclose(file);
+        return BG_READ_OOM;
+      }
+    }
+    if (got < sizeof chunk) {
+      if (ferror(file) != 0) {
+        (void)fclose(file);
+        return BG_READ_IO;
+      }
+      break;
+    }
+  }
+  if (fclose(file) != 0) {
+    return BG_READ_IO;
+  }
+  return BG_READ_OK;
+}
+
+static char *bg_join_include_path(bg_parser *p, const char *base_path,
+                                  const char *inc, size_t inc_len) {
+  size_t dir_len = 0;
+  if (base_path != NULL) {
+    const char *slash = strrchr(base_path, '/');
+#ifdef _WIN32
+    const char *backslash = strrchr(base_path, '\\');
+    if (backslash != NULL && (slash == NULL || backslash > slash)) {
+      slash = backslash;
+    }
+#endif
+    if (slash != NULL) {
+      dir_len = (size_t)(slash - base_path) + 1u;
+    }
+  }
+  if (inc_len > SIZE_MAX - dir_len - 1u) {
+    p->oom = true;
+    return NULL;
+  }
+  const size_t total = dir_len + inc_len + 1u;
+  char *joined = (char *)bg_alloc(p, total, 1u);
+  if (joined == NULL) {
+    return NULL;
+  }
+  if (dir_len > 0u) {
+    memcpy(joined, base_path, dir_len);
+  }
+  memcpy(joined + dir_len, inc, inc_len);
+  joined[total - 1u] = '\0';
+  return joined;
+}
+
+static size_t bg_skip_directive_ws(const char *s, size_t n, size_t pos) {
+  for (;;) {
+    while (pos < n && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\r' ||
+                       s[pos] == '\f' || s[pos] == '\v')) {
+      pos += 1u;
+    }
+    if (pos + 1u < n && s[pos] == '/' && s[pos + 1u] == '*') {
+      pos += 2u;
+      bool closed = false;
+      while (pos + 1u < n) {
+        if (s[pos] == '*' && s[pos + 1u] == '/') {
+          pos += 2u;
+          closed = true;
+          break;
+        }
+        pos += 1u;
+      }
+      if (!closed) {
+        return n;
+      }
+      continue;
+    }
+    if (pos + 1u < n && s[pos] == '/' && s[pos + 1u] == '/') {
+      return n;
+    }
+    return pos;
+  }
+}
+
+static size_t bg_directive_end(const char *s, size_t len, size_t i) {
+  size_t k = i;
+  while (k < len) {
+    if (s[k] == '\\' && k + 1u < len && s[k + 1u] == '\n') {
+      k += 2u;
+      continue;
+    }
+    if (s[k] == '\\' && k + 2u < len && s[k + 1u] == '\r' &&
+        s[k + 2u] == '\n') {
+      k += 3u;
+      continue;
+    }
+    if (s[k] == '\n') {
+      return k + 1u;
+    }
+    k += 1u;
+  }
+  return len;
+}
+
+static bool bg_expand_file(bg_parser *p, bg_include_state *st,
+                           const char *file_path, const char *data, size_t len,
+                           bool top_level, size_t anchor, unsigned depth) {
+  size_t i = 0;
+  size_t copy_from = 0;
+  size_t line = 1;
+  size_t col = 1;
+  size_t copy_line = 1;
+  size_t copy_col = 1;
+  bool in_block_comment = false;
+  bool line_prefix = true;
+  while (i < len && !p->failed) {
+    const char c = data[i];
+    if (in_block_comment) {
+      if (c == '*' && i + 1u < len && data[i + 1u] == '/') {
+        bg_pos_advance(data, i, i + 2u, &line, &col);
+        i += 2u;
+        in_block_comment = false;
+      } else {
+        bg_pos_advance(data, i, i + 1u, &line, &col);
+        i += 1u;
+      }
+      continue;
+    }
+    if (c == '/' && i + 1u < len && data[i + 1u] == '*') {
+      in_block_comment = true;
+      bg_pos_advance(data, i, i + 2u, &line, &col);
+      i += 2u;
+      line_prefix = false;
+      continue;
+    }
+    if (c == '/' && i + 1u < len && data[i + 1u] == '/') {
+      size_t j = i + 2u;
+      while (j < len && data[j] != '\n') {
+        j += 1u;
+      }
+      bg_pos_advance(data, i, j, &line, &col);
+      i = j;
+      line_prefix = false;
+      continue;
+    }
+    if (line_prefix && c == '#') {
+      const size_t dir_end = bg_directive_end(data, len, i);
+      char *logical = (char *)bg_alloc(p, dir_end - i + 1u, 1u);
+      if (logical == NULL) {
+        return false;
+      }
+      size_t n = 0;
+      size_t k = i;
+      while (k < dir_end) {
+        if (data[k] == '\\' && k + 1u < dir_end && data[k + 1u] == '\n') {
+          k += 2u;
+          continue;
+        }
+        if (data[k] == '\\' && k + 2u < dir_end && data[k + 1u] == '\r' &&
+            data[k + 2u] == '\n') {
+          k += 3u;
+          continue;
+        }
+        if (data[k] == '\n') {
+          break;
+        }
+        logical[n++] = data[k++];
+      }
+      logical[n] = '\0';
+      size_t pos = bg_skip_directive_ws(logical, n, 1u);
+      const size_t word_start = pos;
+      while (pos < n &&
+             ((logical[pos] >= 'a' && logical[pos] <= 'z') ||
+              (logical[pos] >= 'A' && logical[pos] <= 'Z') ||
+              (logical[pos] >= '0' && logical[pos] <= '9') ||
+              logical[pos] == '_')) {
+        pos += 1u;
+      }
+      const bool is_include =
+          pos - word_start == 7u &&
+          memcmp(logical + word_start, "include", 7u) == 0;
+      if (!is_include) {
+        bg_pos_advance(data, i, dir_end, &line, &col);
+        i = dir_end;
+        line_prefix = dir_end > 0u && data[dir_end - 1u] == '\n';
+        continue;
+      }
+      const size_t diag_start = top_level ? i : anchor;
+      const size_t diag_end = top_level ? dir_end : anchor;
+      pos = bg_skip_directive_ws(logical, n, pos);
+      if (pos >= n) {
+        return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
+                           diag_end, ANL_DIAG_FORMAT,
+                           "malformed #include directive: expected quoted or "
+                           "angle-bracket header name");
+      }
+      const char kind = logical[pos];
+      if (kind == '<') {
+        size_t close = pos + 1u;
+        while (close < n && logical[close] != '>') {
+          close += 1u;
+        }
+        if (close >= n) {
+          return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
+                             diag_end, ANL_DIAG_FORMAT,
+                             "unterminated angle-bracket include");
+        }
+        const size_t after =
+            bg_skip_directive_ws(logical, n, close + 1u);
+        if (after != n) {
+          return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
+                             diag_end, ANL_DIAG_FORMAT,
+                             "unexpected tokens after #include");
+        }
+        bg_pos_advance(data, i, dir_end, &line, &col);
+        i = dir_end;
+        line_prefix = dir_end > 0u && data[dir_end - 1u] == '\n';
+        continue;
+      }
+      if (kind != '"') {
+        return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
+                           diag_end, ANL_DIAG_FORMAT,
+                           "malformed #include directive: expected quoted or "
+                           "angle-bracket header name");
+      }
+      const size_t path_start = pos + 1u;
+      size_t quote = path_start;
+      while (quote < n && logical[quote] != '"') {
+        quote += 1u;
+      }
+      if (quote >= n) {
+        return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
+                           diag_end, ANL_DIAG_FORMAT,
+                           "unterminated quoted include path");
+      }
+      const size_t path_len = quote - path_start;
+      if (path_len == 0u) {
+        return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
+                           diag_end, ANL_DIAG_FORMAT,
+                           "empty quoted include path");
+      }
+      const size_t after_quote =
+          bg_skip_directive_ws(logical, n, quote + 1u);
+      if (after_quote != n) {
+        return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
+                           diag_end, ANL_DIAG_FORMAT,
+                           "unexpected tokens after #include");
+      }
+      for (size_t q = 0; q < path_len; ++q) {
+        const unsigned char ch =
+            (unsigned char)logical[path_start + q];
+        if (ch < 0x20u || ch == 0x7fu) {
+          return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
+                             diag_end, ANL_DIAG_FORMAT,
+                             "invalid character in quoted include path");
+        }
+      }
+      char *inc = bg_strndup(p, logical + path_start, path_len);
+      if (inc == NULL) {
+        return false;
+      }
+      if (anl_path_is_absolute(inc)) {
+        return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
+                           diag_end, ANL_DIAG_UNSUPPORTED,
+                           "absolute quoted include path '%s' is not "
+                           "supported; use a path relative to the including "
+                           "header",
+                           inc);
+      }
+      if (file_path == NULL) {
+        return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
+                           diag_end, ANL_DIAG_UNSUPPORTED,
+                           "quoted include '%s' requires a header source path",
+                           inc);
+      }
+      char *joined = bg_join_include_path(p, file_path, inc, path_len);
+      if (joined == NULL) {
+        return false;
+      }
+      char *canon_raw = realpath(joined, NULL);
+      if (canon_raw == NULL) {
+        return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
+                           diag_end, ANL_DIAG_IO,
+                           "cannot read quoted include '%s'", inc);
+      }
+      char *canon = bg_strndup(p, canon_raw, strlen(canon_raw));
+      free(canon_raw);
+      if (canon == NULL) {
+        return false;
+      }
+      if (!bg_copy_slice(p, st, data, copy_from, i, top_level, file_path,
+                         copy_line, copy_col, anchor)) {
+        return false;
+      }
+      if (bg_visited_has(st, canon)) {
+        bg_pos_advance(data, i, dir_end, &line, &col);
+        i = dir_end;
+        copy_from = i;
+        copy_line = line;
+        copy_col = col;
+        line_prefix = dir_end > 0u && data[dir_end - 1u] == '\n';
+        continue;
+      }
+      if (depth + 1u > BG_INCLUDE_MAX_DEPTH) {
+        return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
+                           diag_end, ANL_DIAG_UNSUPPORTED,
+                           "quoted include nesting exceeds limit of %u",
+                           (unsigned)BG_INCLUDE_MAX_DEPTH);
+      }
+      anl_buf content;
+      anl_buf_init(&content);
+      const size_t remaining = BG_INCLUDE_MAX_BYTES - st->total_bytes;
+      const bg_read_result rr = bg_read_limited(canon, remaining, &content);
+      if (rr != BG_READ_OK) {
+        anl_buf_free(&content);
+        if (rr == BG_READ_OOM) {
+          p->oom = true;
+          return false;
+        }
+        if (rr == BG_READ_TOO_BIG) {
+          return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
+                             diag_end, ANL_DIAG_UNSUPPORTED,
+                             "total header input size exceeds limit of %u "
+                             "bytes",
+                             (unsigned)BG_INCLUDE_MAX_BYTES);
+        }
+        return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
+                           diag_end, ANL_DIAG_IO,
+                           "cannot read quoted include '%s'", inc);
+      }
+      st->total_bytes += content.len;
+      if (!bg_visited_add(p, st, canon)) {
+        anl_buf_free(&content);
+        return false;
+      }
+      const size_t child_anchor = top_level ? i : anchor;
+      const char *child_data =
+          content.data != NULL ? (const char *)content.data : "";
+      const bool expanded =
+          bg_expand_file(p, st, canon, child_data, content.len, false,
+                         child_anchor, depth + 1u);
+      anl_buf_free(&content);
+      if (!expanded) {
+        return false;
+      }
+      if (!bg_append_separator(p, st)) {
+        return false;
+      }
+      bg_pos_advance(data, i, dir_end, &line, &col);
+      i = dir_end;
+      copy_from = i;
+      copy_line = line;
+      copy_col = col;
+      line_prefix = dir_end > 0u && data[dir_end - 1u] == '\n';
+      continue;
+    }
+    bg_pos_advance(data, i, i + 1u, &line, &col);
+    if (c == '\n') {
+      line_prefix = true;
+    } else if (c != ' ' && c != '\t' && c != '\r' && c != '\f' &&
+               c != '\v') {
+      line_prefix = false;
+    }
+    i += 1u;
+  }
+  if (p->failed) {
+    return false;
+  }
+  return bg_copy_slice(p, st, data, copy_from, len, top_level, file_path,
+                       copy_line, copy_col, anchor);
+}
+
+static bool bg_preprocess(bg_parser *p, const anl_bindgen_options *options,
+                          anl_buf *out) {
+  bg_include_state st;
+  memset(&st, 0, sizeof st);
+  anl_buf_init(&st.out);
+  st.source_path = options->source_path;
+  if (p->orig_len > BG_INCLUDE_MAX_BYTES) {
+    bg_fail(p, 0, p->orig_len, ANL_DIAG_UNSUPPORTED,
+            "total header input size exceeds limit of %u bytes",
+            (unsigned)BG_INCLUDE_MAX_BYTES);
+    return false;
+  }
+  st.total_bytes = p->orig_len;
+  const char *top_path = NULL;
+  if (options->source_path != NULL && options->source_path[0] != '\0') {
+    char *canon_raw = realpath(options->source_path, NULL);
+    if (canon_raw != NULL) {
+      size_t canon_len = strlen(canon_raw);
+      char *canon = bg_strndup(p, canon_raw, canon_len);
+      free(canon_raw);
+      if (canon == NULL) {
+        anl_buf_free(&st.out);
+        return false;
+      }
+      top_path = canon;
+    } else {
+      top_path = bg_strndup(p, options->source_path,
+                            strlen(options->source_path));
+      if (top_path == NULL) {
+        anl_buf_free(&st.out);
+        return false;
+      }
+    }
+    if (!bg_visited_add(p, &st, top_path)) {
+      anl_buf_free(&st.out);
+      return false;
+    }
+  }
+  if (!bg_expand_file(p, &st, top_path, p->orig_src, p->orig_len, true, 0u,
+                      0u)) {
+    anl_buf_free(&st.out);
+    return false;
+  }
+  p->segments = st.segs;
+  p->segment_count = st.seg_count;
+  *out = st.out;
+  return true;
 }
 
 static bool bg_is_lower_name(const char *s, size_t length) {
@@ -1387,7 +2073,7 @@ static bool bg_parse_type_spec_impl(bg_parser *p, bg_type *out,
       return bg_fail(
           p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
           "unsupported or undeclared C type '%.*s'; bindgen does not expand "
-          "macros or includes",
+          "macros or system includes",
           (int)p->tok.len, p->tok.text);
     }
     return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
@@ -3287,7 +3973,9 @@ static bool bg_emit(bg_parser *p, const anl_bindgen_options *options,
     p->oom = true;
     return false;
   }
-  qsort(p->fns, p->fn_count, sizeof(bg_fn), bg_fn_cmp);
+  if (p->fn_count > 1u) {
+    qsort(p->fns, p->fn_count, sizeof(bg_fn), bg_fn_cmp);
+  }
   for (size_t i = 0; i < p->fn_count; ++i) {
     if (!bg_emit_fn(out, &p->fns[i])) {
       p->oom = true;
@@ -3299,7 +3987,9 @@ static bool bg_emit(bg_parser *p, const anl_bindgen_options *options,
     return false;
   }
   if (p->global_count > 0u) {
-    qsort(p->globals, p->global_count, sizeof(bg_global), bg_global_cmp);
+    if (p->global_count > 1u) {
+      qsort(p->globals, p->global_count, sizeof(bg_global), bg_global_cmp);
+    }
     if (!bg_append_str(out, "  (globals\n")) {
       p->oom = true;
       return false;
@@ -3334,31 +4024,49 @@ anl_status anl_bindgen_header(anl_arena *arena, const char *source,
   p.arena = arena;
   p.src = source;
   p.len = length;
+  p.orig_src = source;
+  p.orig_len = length;
   p.pos = 0;
   p.diags = diags;
   if (!bg_validate_options(&p, options)) {
     return p.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
   }
+  anl_buf expanded;
+  anl_buf_init(&expanded);
+  if (!bg_preprocess(&p, options, &expanded)) {
+    anl_buf_free(&expanded);
+    return p.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+  }
+  p.src = expanded.data != NULL ? (const char *)expanded.data : "";
+  p.len = expanded.len;
+  p.pos = 0;
   p.baseline_abi =
       strcmp(options->target, "x86_64-unknown-linux-gnu") == 0 &&
       strcmp(options->c_abi, "sysv-amd64-v1") == 0;
   p.tok = bg_lex(&p);
   while (!p.failed && p.tok.kind != BG_TOK_EOF) {
     if (!bg_parse_declaration(&p)) {
+      anl_buf_free(&expanded);
       return p.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
     }
   }
   if (p.failed) {
+    anl_buf_free(&expanded);
     return p.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
   }
   if (p.fn_count == 0u && p.global_count == 0u) {
-    bg_fail(&p, 0, length, ANL_DIAG_E_FFI_ABI,
-            "header declares no functions or globals; cannot generate a "
-            "binding");
+    bg_emit_diag_raw(
+        &p, 0, p.orig_len, ANL_DIAG_E_FFI_ABI,
+        "header declares no functions or globals; cannot generate a binding",
+        strlen("header declares no functions or globals; cannot generate a "
+               "binding"));
+    anl_buf_free(&expanded);
     return p.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
   }
   if (!bg_emit(&p, options, out)) {
+    anl_buf_free(&expanded);
     return ANL_ERR_OOM;
   }
+  anl_buf_free(&expanded);
   return ANL_OK;
 }
