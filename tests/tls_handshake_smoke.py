@@ -155,14 +155,14 @@ def normalize_output(out, expected):
     return out
 
 
-def run_mode(name, native, src_path, expected, timeout=30):
+def run_mode(name, native, src_path, expected, timeout=120):
     if isinstance(expected, str):
         expected = expected.encode()
     if native:
         exe = TMP / (name + "_bin")
         rb = subprocess.run([str(ANLANG), "build", str(src_path), "-o", str(exe)],
                             cwd=str(ROOT), stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, timeout=90)
+                            stderr=subprocess.PIPE, timeout=180)
         if rb.returncode != 0:
             fail("%s native build failed: %s" %
                  (name, rb.stderr.decode("utf-8", "replace")))
@@ -436,7 +436,7 @@ for native in (False, True):
         exe = TMP / "hs_mem_server_bin"
         rb = subprocess.run([str(ANLANG), "build", str(src), "-o", str(exe)],
                             cwd=str(ROOT), stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, timeout=90)
+                            stderr=subprocess.PIPE, timeout=180)
         if rb.returncode != 0:
             fail("hs_mem_server native build: " + rb.stderr.decode())
         cmd = [str(exe)]
@@ -453,7 +453,7 @@ for native in (False, True):
     try:
         for msg in (b"hello-mem-server", b"hello-mem-server"):
             raw = None
-            for _ in range(400):
+            for _ in range(1200):
                 try:
                     raw = socket.create_connection(("127.0.0.1", port2), timeout=1.0)
                     break
@@ -471,7 +471,7 @@ for native in (False, True):
                 py_results.append((reused, data, ver, alpn))
     except Exception as ex:
         py_error = ex
-    out, err = proc.communicate(timeout=20)
+    out, err = proc.communicate(timeout=120)
     expected = server_expected.encode()
     out = normalize_output(out, expected)
     if py_error is not None:

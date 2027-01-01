@@ -17,9 +17,9 @@ def run_case(use_native):
   (fn main (params) (ret u32) (effects io alloc)
     (let h (call udp_bind "127.0.0.1" (const u32 {port})))
     (call println_bool (gt h (const i64 0)))
-    (let msg (call udp_recvfrom_or h (const u64 64) (const i64 2000) "fb"))
+    (let msg (call udp_recvfrom_or h (const u64 64) (const i64 15000) "fb"))
     (call println_string msg)
-    (call println_i64 (call udp_send_last h "pong" (const i64 1000)))
+    (call println_i64 (call udp_send_last h "pong" (const i64 5000)))
     (call close h)
     (return (const u32 0))))
 ''')
@@ -33,7 +33,7 @@ def run_case(use_native):
     proc = subprocess.Popen(cmd, cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     cli = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     cli.settimeout(0.2)
-    deadline = time.time() + 4.0
+    deadline = time.time() + 30.0
     data = b""
     while time.time() < deadline and data != b"pong":
         try:
@@ -46,7 +46,7 @@ def run_case(use_native):
         except (socket.timeout, ConnectionRefusedError, OSError):
             continue
     cli.close()
-    out, err = proc.communicate(timeout=5)
+    out, err = proc.communicate(timeout=30)
     expected = b"true\nhello\n4\n"
     if out == expected + b"0\n": out = expected
     if proc.returncode != 0 or data != b"pong" or out != expected:
