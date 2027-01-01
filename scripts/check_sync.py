@@ -1203,6 +1203,31 @@ if "closures-borrow-mut-agg-arg-test" not in skill_dev:
     errors.append(".claude/skills/anlang-dev/SKILL.md missing closures-borrow-mut-agg-arg-test entry")
 if "closures-borrow-mut-agg-arg-test" not in skill:
     errors.append(".claude/skills/anlang/SKILL.md missing closures-borrow-mut-agg-arg-test entry")
+if ("closures-borrow-mut-match-test" not in ai_doc or
+        "tests/closures_borrow_mut_match_smoke.py" not in ai_doc or
+        "CLOSURES_BORROW_MUT_MATCH_OK" not in ai_doc):
+    errors.append("docs/AI_TOOLING.md missing closure borrow-mut match test entry")
+if ("closures-borrow-mut-match-test" not in makefile or
+        "tests/closures_borrow_mut_match_smoke.py" not in makefile):
+    errors.append("Makefile missing closures-borrow-mut-match-test target")
+if "make closures-borrow-mut-match-test" not in ci_text:
+    errors.append("CI workflow missing make closures-borrow-mut-match-test step")
+if not (ROOT / "tests" / "closures_borrow_mut_match_smoke.py").is_file():
+    errors.append("tests/closures_borrow_mut_match_smoke.py missing")
+for needle in ("make closures-borrow-mut-match-test",
+               "tests/closures_borrow_mut_match_smoke.py",
+               "CLOSURES_BORROW_MUT_MATCH_OK", "S3b-j"):
+    if needle not in closures_doc:
+        errors.append(f"docs/CLOSURES.md missing S3b-j closure note {needle!r}")
+if "closures-borrow-mut-match-test" not in (ROOT / "CHANGELOG.md").read_text():
+    errors.append("CHANGELOG.md missing closures-borrow-mut-match-test entry")
+if ("closures-borrow-mut-match-test" not in completion_doc or
+        "tests/closures_borrow_mut_match_smoke.py" not in completion_doc):
+    errors.append("docs/LANGUAGE_COMPLETION.md missing closure borrow-mut match gate reference")
+if "closures-borrow-mut-match-test" not in skill_dev:
+    errors.append(".claude/skills/anlang-dev/SKILL.md missing closures-borrow-mut-match-test entry")
+if "closures-borrow-mut-match-test" not in skill:
+    errors.append(".claude/skills/anlang/SKILL.md missing closures-borrow-mut-match-test entry")
 if ("closures-unsafe-test" not in ai_doc or
         "tests/closures_unsafe_smoke.py" not in ai_doc or
         "CLOSURES_UNSAFE_OK" not in ai_doc):

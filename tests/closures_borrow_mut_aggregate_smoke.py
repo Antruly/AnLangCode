@@ -952,8 +952,10 @@ def test_negative_aggregate():
 ''', "E_REGION_ESCAPE", "REGION",
        "closure escapes captured region r")
 
-    expect_reject("match_result_closure", r'''(anl 1
-  (module smoke.bma_neg_match_result)
+    # S3b-j: enum payload closure returned from a match expression (the
+    # previous S3b-e unsupported negative is now a dual-backend positive).
+    check_positive_dual("match_result_closure", r'''(anl 1
+  (module smoke.bma_match_result)
   (type enum E
     (variant a (field f (closure (regions r) (params) (ret u32) (effects)
                                  (captures (borrow-mut r u32)))))
@@ -963,6 +965,7 @@ def test_negative_aggregate():
     (let x (const u32 1))
     (let y (const u32 2))
     (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (write x (add (deref x) (const u32 4)))
               (return (deref x))))
     (let g (closure (params) (ret u32) (effects) (captures (borrow-mut y))
               (return (deref y))))
@@ -970,10 +973,55 @@ def test_negative_aggregate():
     (let h (match e
              (a f2) f2
              (b f3) f3))
+    (let r (call.fn h))
     (drop h)
-    (return (const u32 0))))
-''', "E_UNSUPPORTED", "TYPE",
-       "returning borrow-mut closures from match expressions is not supported in this version")
+    (drop g)
+    (set x (const u32 100))
+    (set y (const u32 50))
+    (return (add r (add x y)))))
+''', expected_ret=155)
+
+    expect_reject("match_result_closure_source_conflict", r'''(anl 1
+  (module smoke.bma_neg_match_conflict)
+  (type enum E
+    (variant a (field f (closure (regions r) (params) (ret u32) (effects)
+                                 (captures (borrow-mut r u32)))))
+    (variant b (field f (closure (regions r) (params) (ret u32) (effects)
+                                 (captures (borrow-mut r u32))))))
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (return (deref x))))
+    (let e (make E a (field f f)))
+    (let h (match e
+             (a f2) f2
+             (b f3) f3))
+    (let y x)
+    (drop h)
+    (return y)))
+''', "E_LOAN_CONFLICT", "ANL", "place conflicts with an active loan")
+
+    expect_reject("match_result_closure_return_escape", r'''(anl 1
+  (module smoke.bma_neg_match_escape)
+  (type enum E
+    (variant a (field f (closure (regions r) (params) (ret u32) (effects)
+                                 (captures (borrow-mut r u32)))))
+    (variant b (field f (closure (regions r) (params) (ret u32) (effects)
+                                 (captures (borrow-mut r u32))))))
+  (fn make (params)
+    (ret (closure (regions r) (params) (ret u32) (effects)
+                  (captures (borrow-mut r u32))))
+    (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (return (deref x))))
+    (let e (make E a (field f f)))
+    (return (match e
+              (a f2) f2
+              (b f3) f3)))
+  (fn main (params) (ret u32) (effects abort) (abort)))
+''', "E_REGION_ESCAPE", "REGION",
+       "closure escapes captured region r")
 
     expect_reject("slice_result_closure", r'''(anl 1
   (module smoke.bma_neg_slice_result)

@@ -3,6 +3,7 @@
 - 状态：审计报告（2026-12-22，分支 `feat/language-completion`）
 - 范围：`.anl` parser/frontend、名称/类型/效果检查、所有权/区域验证、参考解释器、LLVM 原生后端、模块与接口/增量缓存、泛型/单态化、一等函数值、rawptr/unsafe、区域所有权、协程、并发、C ABI/FFI/双 ABI、Windows 目标，以及 docs、tests、CI 和 open issues（#1/#2/#3/#4/#109；#20 已关闭）。
 - 可执行校验：`make language-completion-test`（`tests/language_completion_smoke.py`）解析下方矩阵、检查每个引用路径/Make target 实际存在，并在解释器与 LLVM 原生后端运行关键正反例和已确认缺口的探针。
+- S3b-j match 结果闭包切片：`match` 表达式返回枚举/结构体/result 载荷绑定、臂内字段投影或临时闭包表达式构造的 `(borrow-mut NAME)` 闭包，分支结果独占贷款合并到 match 结果临时/局部，源在存活期受 `E_LOAN_CONFLICT` 保护、drop/同步消费后复用，结果 double drop/use-after-move 报 `E_INIT_READ`、未消费报 `E_UNCONSUMED_VALUE`、返回逃逸报 `E_REGION_ESCAPE`、多闭包单提取保持 `E_UNSUPPORTED`；门禁 `make closures-borrow-mut-match-test`（`tests/closures_borrow_mut_match_smoke.py`，成功标记 `CLOSURES_BORROW_MUT_MATCH_OK`），解释器/LLVM 逐行对拍、ASan/LSan、确定性 SHA-256 与无闭包 IR/`.anh` 字节稳定。
 - 证据规则：**只有同时存在实现位置、解释器测试、LLVM/原生测试和负例/安全测试的条目才允许标为 `verified`**；存在未实现功能、文档漂移或未在本机复现的平台证据时标为 `partial` 或 `gap`。未运行/未验证项一律不记为完成。
 
 ## 状态与优先级定义
@@ -104,6 +105,7 @@ make closures-borrow-mut-inner-test
 make closures-borrow-mut-outer-agg-test
 make closures-borrow-mut-handle-test
 make closures-borrow-mut-agg-arg-test
+make closures-borrow-mut-match-test
 make closures-bench-test
 make traits-generic-test
 make traits-gat-test

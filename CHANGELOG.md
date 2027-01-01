@@ -493,6 +493,33 @@ conventional commit subjects.
   `docs/LANGUAGE_COMPLETION.md`, Makefile, CI, `scripts/check_sync.py`,
   `tests/docs_drift_smoke.py`, skills and this changelog are synced.
 
+- Borrow-mut closure match-result S3b-j slice
+  (`docs/CLOSURES.md`, `make closures-borrow-mut-match-test` /
+  `tests/closures_borrow_mut_match_smoke.py`, marker
+  `CLOSURES_BORROW_MUT_MATCH_OK`): `match` expressions may now return a
+  `(borrow-mut NAME)` closure value moved out of a matched enum/struct/result
+  payload binding, extracted via an arm field projection, or built by a
+  temporary closure expression. Branch-result exclusive loans are unioned
+  into the match hidden result slot and joined temporary/local so the source
+  stays exclusively borrowed while the result lives (`E_LOAN_CONFLICT` on
+  read/write/move/drop/shared borrow or second exclusive capture), dropping or
+  synchronously consuming the result (directly, via `call.fn`, cross-function
+  call/parameter or aggregate) ends the loans exactly once and makes the
+  source reusable, double drop/use-after-move is `E_INIT_READ`, unconsumed
+  result is `E_UNCONSUMED_VALUE`, and return/aggregate escape
+  (`E_REGION_ESCAPE`), multi-closure extraction (`E_UNSUPPORTED`), missing
+  `alloc`, branch type mismatch, by-value/shared capture and public `.anh`/C
+  ABI/trait/coro/generic closure rejections remain stable. Core
+  `.anlir` positives/negatives, interpreter/LLVM line-by-line parity with
+  ASan/LSan, deterministic emit-llvm SHA-256, no runtime region/loan
+  instructions, no illegal alias attributes and no-closure IR/`.anh` byte
+  stability are covered. Old match-result rejection negatives in the S3b-a
+  and S3b-e gates are upgraded to dual-backend positives with true negative
+  replacements. `docs/CLOSURES.md`, `docs/ANL_FORMAT.md`, `docs/CORE_IR.md`,
+  `docs/VALIDATOR.md`, `docs/LLVM_BACKEND.md`, `docs/AI_TOOLING.md`,
+  `docs/LANGUAGE_COMPLETION.md`, Makefile, CI, `scripts/check_sync.py`,
+  `tests/docs_drift_smoke.py`, skills and this changelog are synced.
+
 - Handle payload borrow captures S3b-h slice
   (`docs/CLOSURES.md`, `make closures-borrow-mut-handle-test` /
   `tests/closures_borrow_mut_handle_smoke.py`, marker

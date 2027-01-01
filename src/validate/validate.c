@@ -4146,6 +4146,13 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
                                 cap_set_for_operand_state(fnv, state,
                                                           items[1]));
     }
+  } else if (atom_is(head, "result.make-ok") && len == 2u) {
+    const anl_sexpr *rt = form_let_temp(form);
+    if (rt != NULL) {
+      assign_temp_cap_set_state(fnv, state, rt,
+                                cap_set_for_operand_state(fnv, state,
+                                                          items[1]));
+    }
   } else if ((atom_is(head, "make.struct") || atom_is(head, "make.enum") ||
               atom_is(head, "make.array")) && len >= 3u) {
     const anl_sexpr *rt = form_let_temp(form);
