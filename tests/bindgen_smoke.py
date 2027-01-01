@@ -487,6 +487,9 @@ def expect_generated():
     if p.returncode != 0:
         fail("bindgen positive", p)
     text = binding.read_text()
+    if "(variadic" in text:
+        fail("non-variadic header unexpectedly emitted variadic field",
+             extra=text)
 
     expected_order = [
         "add_i32", "add_i64", "cstr_len", "greeting", "is_even",
@@ -5316,6 +5319,276 @@ int32_t salib_item_sum(const struct salib_item *item) {
         NEG_COUNT += 1
 
 
+VARIADIC_HEADER = '''#include <stdint.h>
+#include <stddef.h>
+
+struct vpair {
+  int32_t a;
+  int32_t b;
+};
+
+int vsum(int n, ...);
+double vmix(const char *tag, int n, ...);
+int vfmt(char *buf, size_t cap, const char *fmt, ...);
+int vpair_sum(struct vpair base, int n, ...);
+double vscale(float base, int n, ...);
+void vlog(int a, ...);
+int vbare(...);
+const char *vtag(void);
+const char *vfmt_fmt(void);
+int fixed_only(int a, int b);
+extern int vcount;
+'''
+
+VARIADIC_LIB_C = '''#include "vgen.h"
+#include <stdarg.h>
+#include <stdio.h>
+
+int vcount = 3;
+
+int vsum(int n, ...) {
+  va_list ap;
+  va_start(ap, n);
+  int total = 0;
+  for (int i = 0; i < n; ++i) total += va_arg(ap, int);
+  va_end(ap);
+  return total;
+}
+double vmix(const char *tag, int n, ...) {
+  va_list ap;
+  va_start(ap, n);
+  double total = 0.0;
+  for (int i = 0; i < n; ++i) total += va_arg(ap, double);
+  va_end(ap);
+  return (double)((tag && tag[0]) ? tag[0] - 'a' : 0) + total;
+}
+int vfmt(char *buf, size_t cap, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  int n = vsnprintf(buf, cap, fmt, ap);
+  va_end(ap);
+  return n;
+}
+int vpair_sum(struct vpair base, int n, ...) {
+  va_list ap;
+  va_start(ap, n);
+  int total = base.a + base.b;
+  for (int i = 0; i < n; ++i) total += va_arg(ap, int);
+  va_end(ap);
+  return total;
+}
+double vscale(float base, int n, ...) {
+  va_list ap;
+  va_start(ap, n);
+  double total = (double)base;
+  for (int i = 0; i < n; ++i) total += va_arg(ap, double);
+  va_end(ap);
+  return total;
+}
+void vlog(int a, ...) {
+  va_list ap;
+  va_start(ap, a);
+  int v = va_arg(ap, int);
+  va_end(ap);
+  vcount = a + v;
+}
+int vbare(...) { return 7; }
+const char *vtag(void) { return "b"; }
+const char *vfmt_fmt(void) { return "n=%d,%.1f"; }
+int fixed_only(int a, int b) { return a * 10 + b; }
+'''
+
+
+def expect_variadic():
+    global CHECK_COUNT, NEG_COUNT
+    header = TMP / "vgen.h"
+    header.write_text(VARIADIC_HEADER)
+    src_c = TMP / "vgen.c"
+    src_c.write_text(VARIADIC_LIB_C)
+    lib = TMP / "libvgen.so"
+    cc = run([CLANG, "-std=c2x", "-shared", "-fPIC", "-I", TMP, src_c,
+              "-o", lib])
+    if cc.returncode != 0:
+        fail("compile generated variadic C library", cc)
+    obj = TMP / "vgen.o"
+    cc_obj = run([CLANG, "-std=c2x", "-c", "-O2", "-fPIC", "-I", TMP,
+                  src_c, "-o", obj])
+    if cc_obj.returncode != 0:
+        fail("compile static variadic C object", cc_obj)
+    static_lib = TMP / "libvgen.a"
+    ar = run([AR, "rcs", static_lib, obj])
+    if ar.returncode != 0:
+        fail("archive static variadic C library", ar)
+
+    binding = TMP / "vgen.anlbind"
+    p = bindgen(header, binding, link_name="vgen",
+                runtime_name=str(lib), binding_id="example.vgen")
+    if p.returncode != 0:
+        fail("bindgen variadic positive", p)
+    text = binding.read_text()
+    for needle in (
+        "(fn vsum\n      (symbol \"vsum\")\n"
+        "      (params (n c-int))\n      (ret c-int)\n"
+        "      (variadic true)\n      (effects unknown)\n      (unwind none))",
+        "(fn vmix\n      (symbol \"vmix\")\n"
+        "      (params (tag (ptr-const c-char)) (n c-int))\n"
+        "      (ret c-double)\n      (variadic true)\n"
+        "      (effects unknown)\n      (unwind none))",
+        "(fn vfmt\n      (symbol \"vfmt\")\n"
+        "      (params (buf (ptr c-char)) (cap c-size) "
+        "(fmt (ptr-const c-char)))\n      (ret c-int)\n"
+        "      (variadic true)\n      (effects unknown)\n      (unwind none))",
+        "(fn vpair_sum\n      (symbol \"vpair_sum\")\n"
+        "      (params (base vpair) (n c-int))\n      (ret c-int)\n"
+        "      (variadic true)\n      (effects unknown)\n      (unwind none))",
+        "(fn vscale\n      (symbol \"vscale\")\n"
+        "      (params (base c-float) (n c-int))\n      (ret c-double)\n"
+        "      (variadic true)\n      (effects unknown)\n      (unwind none))",
+        "(fn vlog\n      (symbol \"vlog\")\n"
+        "      (params (a c-int))\n      (ret c-void)\n"
+        "      (variadic true)\n      (effects unknown)\n      (unwind none))",
+        "(fn vbare\n      (symbol \"vbare\")\n"
+        "      (params)\n      (ret c-int)\n"
+        "      (variadic true)\n      (effects unknown)\n      (unwind none))",
+    ):
+        if needle not in text:
+            fail(f"bindgen variadic output missing {needle!r}", extra=text)
+    for nonvar in ("vtag", "vfmt_fmt", "fixed_only"):
+        idx = text.index(f"(fn {nonvar}\n")
+        end = text.index("(unwind none))", idx)
+        block = text[idx:end]
+        if "(variadic" in block:
+            fail(f"bindgen non-variadic function {nonvar} has variadic field",
+                 extra=block)
+    if text.count("(variadic true)") != 7:
+        fail("bindgen variadic field count mismatch", extra=text)
+    if "(global vcount" not in text or "(type struct vpair" not in text:
+        fail("bindgen variadic header missing mixed global/type output",
+             extra=text)
+    # Reordered header produces byte-identical output.
+    reordered = TMP / "vgen_reordered.h"
+    reordered.write_text(
+        "#include <stdint.h>\n#include <stddef.h>\n"
+        "struct vpair {\n  int32_t a;\n  int32_t b;\n};\n"
+        "extern int vcount;\n"
+        "int fixed_only(int a, int b);\n"
+        "const char *vfmt_fmt(void);\n"
+        "const char *vtag(void);\n"
+        "int vbare(...);\n"
+        "void vlog(int a, ...);\n"
+        "double vscale(float base, int n, ...);\n"
+        "int vpair_sum(struct vpair base, int n, ...);\n"
+        "int vfmt(char *buf, size_t cap, const char *fmt, ...);\n"
+        "double vmix(const char *tag, int n, ...);\n"
+        "int vsum(int n, ...);\n")
+    binding_re = TMP / "vgen_reordered.anlbind"
+    pr = bindgen(reordered, binding_re, link_name="vgen",
+                 runtime_name=str(lib), binding_id="example.vgen")
+    if pr.returncode != 0:
+        fail("bindgen variadic reordered header", pr)
+    if binding_re.read_bytes() != binding.read_bytes():
+        fail("bindgen variadic output is not deterministic under reordering",
+             extra=binding_re.read_text())
+    # A header without variadics is byte-stable and contains no variadic field.
+    plain_h = TMP / "vgen_plain.h"
+    plain_h.write_text("int fixed_only(int a, int b);\n")
+    plain_out = TMP / "vgen_plain.anlbind"
+    pp = bindgen(plain_h, plain_out)
+    if pp.returncode != 0:
+        fail("bindgen plain stability header", pp)
+    plain_text = plain_out.read_text()
+    if ("(variadic" in plain_text or
+            "(params (a c-int) (b c-int))" not in plain_text):
+        fail("bindgen plain stability output mismatch", extra=plain_text)
+    CHECK_COUNT += 1
+
+    app = TMP / "vgen_app.anl"
+    app.write_text('''(anl 1 (module vgen.app)
+  (fn main (params) (ret i32) (effects io alloc abort task)
+    (println (unsafe (call.extern example.vgen vsum
+      (const i32 4) (const i32 1) (const i32 2) (const i32 3) (const i32 4))))
+    (println (unsafe (call.extern example.vgen vsum
+      (const i32 3) (const i8 -3) (const u16 60000) (const bool true))))
+    (println (unsafe (call.extern example.vgen vsum (const i32 9)
+      (const i32 1) (const i32 2) (const i32 3) (const i32 4)
+      (const i32 5) (const i32 6) (const i32 7) (const i32 8) (const i32 9))))
+    (let tag (unsafe (call.extern example.vgen vtag)))
+    (println (unsafe (call.extern example.vgen vmix tag (const i32 2)
+      (const f32 1.5) (const f64 2.25))))
+    (let fmt (unsafe (call.extern example.vgen vfmt_fmt)))
+    (println (unsafe (call.extern example.vgen vfmt
+      (ptr.null i8) (const u64 0) fmt (const i32 7) (const f32 2.5))))
+    (println (unsafe (call.extern example.vgen vpair_sum
+      (ffi.make example.vgen vpair (field a (const i32 2)) (field b (const i32 5)))
+      (const i32 2) (const i32 3) (const i32 4))))
+    (println (unsafe (call.extern example.vgen vscale
+      (const f32 1.5) (const i32 2) (const f32 2.0) (const f64 0.25))))
+    (unsafe (call.extern example.vgen vlog (const i32 2) (const i32 40)))
+    (println (unsafe (extern.global.get example.vgen vcount)))
+    (println (unsafe (call.extern example.vgen vbare)))
+    (println (unsafe (call.extern example.vgen fixed_only (const i32 3) (const i32 4))))
+    (return (const i32 0))))
+''')
+    expected = b"10\n59998\n45\n4.75\n7\n14\n3.75\n42\n7\n34\n"
+    chk = run([ANLANG, "ffi-check", ABI, binding, app])
+    if chk.returncode != 0 or b"ffi check ok:" not in chk.stdout:
+        fail("ffi-check generated variadic binding", chk)
+    CHECK_COUNT += 1
+    ir = run([ANLANG, "ffi-run", ABI, binding, app])
+    if ir.returncode != 0 or ir.stderr or ir.stdout != expected + b"0\n":
+        fail("ffi-run generated variadic binding mismatch", ir)
+    ll = TMP / "vgen_app.ll"
+    em = run([ANLANG, "ffi-emit-llvm", ABI, binding, app, ll])
+    if em.returncode != 0 or em.stderr or not ll.exists():
+        fail("ffi-emit-llvm generated variadic binding", em)
+    exe = TMP / "vgen_app.bin"
+    cc = run([CLANG, "-O2", ll, "-o", exe, f"-L{TMP}", "-lvgen",
+              f"-Wl,-rpath,{TMP}", "-lm", "-ldl"])
+    if cc.returncode != 0 or cc.stderr:
+        fail("clang link generated variadic binding IR", cc)
+    rn = subprocess.run([str(exe)], cwd=str(ROOT), env=clean_env(),
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        timeout=60)
+    if rn.returncode != 0 or rn.stderr or rn.stdout != expected:
+        fail("native generated variadic binding mismatch",
+             extra=f"stdout={rn.stdout!r} expected={expected!r}")
+    static_exe = TMP / "vgen_app_static.bin"
+    cc_s = run([CLANG, "-O2", ll, static_lib, "-o", static_exe,
+                "-lm", "-ldl"])
+    if cc_s.returncode != 0 or cc_s.stderr:
+        fail("clang static link generated variadic binding IR", cc_s)
+    rns = subprocess.run([str(static_exe)], cwd=str(ROOT), env=clean_env(),
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         timeout=60)
+    if rns.returncode != 0 or rns.stderr or rns.stdout != expected:
+        fail("native static generated variadic binding mismatch",
+             extra=f"stdout={rns.stdout!r} expected={expected!r}")
+    readelf = shutil.which("readelf")
+    if readelf is not None:
+        de = run([readelf, "-d", static_exe])
+        if de.returncode != 0 or b"libvgen" in de.stdout:
+            fail("static variadic binary has dynamic libvgen dependency",
+                 de, extra=de.stdout.decode("utf-8", "replace"))
+
+    # Non-baseline targets reject variadic functions with a stable diagnostic.
+    nonbase_h = TMP / "neg_vgen_nonbase.h"
+    nonbase_h.write_text(
+        "int fixed_only(int a, int b);\n"
+        "int vsum(int n, ...);\n")
+    nonbase_out = TMP / "neg_vgen_nonbase.anlbind"
+    pnb = bindgen(nonbase_h, nonbase_out, target="aarch64-unknown-linux-gnu")
+    if pnb.returncode != 1:
+        fail("bindgen variadic non-baseline: expected exit 1", pnb)
+    err = pnb.stderr.decode("utf-8", "replace")
+    if ("E_UNSUPPORTED" not in err or
+            "variadic C functions require the baseline x86-64 SysV target"
+            not in err):
+        fail("bindgen variadic non-baseline: missing diagnostic", pnb)
+    if nonbase_out.exists():
+        fail("bindgen variadic non-baseline: wrote output on rejection")
+    NEG_COUNT += 1
+
+
 def expect_rejections():
     global NEG_COUNT
     cases = [
@@ -5622,16 +5895,35 @@ def expect_rejections():
          "E_UNSUPPORTED", "function pointer"),
         ("fnptr_return", "int (*get_cb(void))(int);",
          "E_UNSUPPORTED", "function pointer"),
+        ("fnptr_variadic_return", "int (*get_cb(void))(int, ...);",
+         "E_UNSUPPORTED", "function pointer"),
         ("callback_syntax_missing_params",
          "typedef int (*cb);",
          "FORMAT", "expected '(' after function pointer declarator"),
         ("callback_syntax_missing_close",
          "typedef int (*cb)(int, int x;",
          "FORMAT", "expected ',' or ')' in callback parameter list"),
-        ("variadic_fn", "int logf(const char *fmt, ...);",
-         "E_UNSUPPORTED", "variadic"),
-        ("variadic_only", "int f(...);",
-         "E_UNSUPPORTED", "variadic"),
+        ("variadic_not_last", "int f(int a, ..., int b);",
+         "FORMAT", "'...' must be the final parameter"),
+        ("variadic_repeated", "int f(int a, ..., ...);",
+         "FORMAT", "'...' must be the final parameter"),
+        ("variadic_leading_comma", "int f(..., int a);",
+         "FORMAT", "'...' must be the final parameter"),
+        ("variadic_trailing_comma", "int f(...,);",
+         "FORMAT", "'...' must be the final parameter"),
+        ("variadic_missing_comma", "int f(int a ...);",
+         "FORMAT", "expected ',' or ')' in parameter list"),
+        ("variadic_void_param", "int f(void, ...);",
+         "E_TYPE_INVALID", "void is only allowed"),
+        ("variadic_definition",
+         "int f(int n, ...) { return n; }",
+         "E_UNSUPPORTED", "function definitions"),
+        ("variadic_struct_field", "struct s { int x; ...; };",
+         "FORMAT", "expected a C type"),
+        ("variadic_typedef", "typedef int ...;",
+         "FORMAT", "expected typedef name"),
+        ("variadic_global", "extern int ...;",
+         "FORMAT", "expected global variable name"),
         ("array_param_static", "int sum_arr(int a[static 4]);",
          "E_UNSUPPORTED", "array"),
         ("function_definition", "int add(int a, int b) { return a + b; }",
@@ -6174,6 +6466,7 @@ try:
     expect_casts()
     expect_conditionals()
     expect_static_asserts()
+    expect_variadic()
     expect_rejections()
 finally:
     shutil.rmtree(TMP, ignore_errors=True)

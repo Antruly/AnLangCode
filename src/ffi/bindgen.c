@@ -132,6 +132,7 @@ typedef struct bg_fn {
   bg_param *params;
   size_t param_count;
   bg_type ret;
+  bool variadic;
 } bg_fn;
 
 typedef struct bg_global {
@@ -6246,8 +6247,22 @@ static bool bg_parse_params(bg_parser *p, bg_fn *fn) {
       return false;
     }
     if (p->tok.kind == BG_TOK_ELLIPSIS) {
-      return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
-                     "variadic C functions are not supported by bindgen");
+      const size_t ellipsis_start = p->tok.start;
+      const size_t ellipsis_end = p->tok.end;
+      if (!p->baseline_abi) {
+        return bg_fail(p, ellipsis_start, ellipsis_end,
+                       ANL_DIAG_UNSUPPORTED,
+                       "variadic C functions require the baseline x86-64 SysV target");
+      }
+      bg_advance(p);
+      if (!bg_is_punct(&p->tok, ')')) {
+        return bg_fail(p, ellipsis_start, ellipsis_end, ANL_DIAG_FORMAT,
+                       "'...' must be the final parameter in a function "
+                       "parameter list");
+      }
+      bg_advance(p);
+      fn->variadic = true;
+      break;
     }
     const size_t type_start = p->tok.start;
     bg_param param;
@@ -6296,7 +6311,7 @@ static bool bg_parse_params(bg_parser *p, bg_fn *fn) {
   if (!bg_assign_param_names(p, params, count)) {
     return false;
   }
-  fn->params = params;
+  fn->params = count == 0u ? NULL : params;
   fn->param_count = count;
   return true;
 }
@@ -7159,9 +7174,12 @@ static bool bg_emit_fn(anl_buf *out, const bg_fn *fn) {
   return anl_buf_append_byte(out, (unsigned char)')') &&
          bg_append_str(out, "\n      (ret ") &&
          bg_append_type(out, &fn->ret) &&
+         bg_append_str(out, ")") &&
+         (!fn->variadic ||
+          bg_append_str(out, "\n      (variadic true)")) &&
          bg_append_str(
              out,
-             ")\n      (effects unknown)\n      (unwind none))\n");
+             "\n      (effects unknown)\n      (unwind none))\n");
 }
 
 static bool bg_emit_global(anl_buf *out, const bg_global *global) {

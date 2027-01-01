@@ -153,6 +153,7 @@ c-int8 c-uint8 c-int16 c-uint16 c-int32 c-uint32 c-int64 c-uint64
   (symbol-version <string>)?
   (params (<name> <type>)*)
   (ret <ret-type>)
+  (variadic true)?
   (effects <effects>)
   (unwind none)
   (call-conv c)?)
@@ -163,12 +164,13 @@ c-int8 c-uint8 c-int16 c-uint16 c-int32 c-uint32 c-int64 c-uint64
 - `symbol-version` 只在 ELF 目标可用，表示精确的 GNU 符号版本；其他目标出现此字段是绑定错误。需要版本选择时不能省略或猜测。
 - `params` 必须出现，可以为空。参数名唯一，在安全包装中只作为文档和错误定位名称。
 - 参数和返回值必须是 3.3 允许的类型。返回 `c-void` 映射为 Core 的 `unit`。
+- `variadic true` 可选，表示 C 变参函数（固定参数后带 `...` 或仅 `...`）；省略时表示非变参。`anlangc bindgen` 仅在基线 `x86_64-unknown-linux-gnu`/`sysv-amd64-v1` 目标生成变参函数声明时，在 `(ret ...)` 之后、`(effects ...)` 之前确定性输出 `(variadic true)`；非变参函数不输出该字段，既有头文件产物逐字节不变。解析器也兼容 `(varargs true)`/`(vararg true)`/裸 `(variadic)` 字段以及 `params` 列表中尾随 `...`/`varargs`/`variadic`/`(rest ...)` 等写法并识别为变参声明。变参函数的固定参数仍须满足 3.3 的类型限制；调用期的可变实参按 C 默认实参提升规则处理。函数指针 `(fnptr ...)` 仍不支持变参。
 - `effects` 是绑定作者对 C 函数调用者可见效果的声明，取值为下列之一：
   - `(effects pure)`：断言函数没有可观察副作用、分配、中止或任务操作；
   - `(effects <effect>...)`：`effect` 取自 `io`、`alloc`、`abort`、`task`，写出非空子集；顺序不影响语义；
   - `(effects unknown)`：等价于 `io alloc abort task` 的保守集合。
 - `unwind none` 是必需声明，表示 C 函数不会通过异常、`longjmp` 或信号跳转穿过调用边界。不能保证这一点的函数必须由 C 中间层转换成普通错误返回后再绑定。
-- `call-conv c` 是唯一支持的调用约定，也是省略时的默认值。其他调用约定、变参函数和按值传递尚不支持的目标聚合分类必须在绑定阶段报告，不得猜测。
+- `call-conv c` 是唯一支持的调用约定，也是省略时的默认值。其他调用约定和按值传递尚不支持的目标聚合分类必须在绑定阶段报告，不得猜测；变参函数通过 `(variadic true)` 显式声明，`anlangc bindgen` 仅在基线 x86-64 System V 目标生成。
 - 绑定中的效果声明是受审查断言，不是编译器验证的事实。安全包装函数必须传播这些效果，除非其内部另有明确的不安全效果声明和审计记录。
 
 ## 5. 全局变量声明

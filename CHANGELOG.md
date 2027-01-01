@@ -11,6 +11,30 @@ conventional commit subjects.
 
 ### Added
 
+- Support variadic C function prototypes in bindgen (`src/ffi/bindgen.c`,
+  `include/anlangc/bindgen.h`, `tests/bindgen_smoke.py`,
+  `docs/ANLBIND_FORMAT.md`, `docs/C_FFI.md`, `make bindgen-test` /
+  `BINDGEN_OK`): `anlangc bindgen` now accepts function prototypes with a
+  trailing `...` after zero or more named fixed parameters (including the C23
+  bare `int f(...);` form, `void` returns, pointer/`const char *`/`size_t`/
+  `float`/by-value aggregate fixed parameters) on the baseline
+  `x86_64-unknown-linux-gnu`/`sysv-amd64-v1` target and emits
+  `(variadic true)` deterministically after `(ret ...)` and before
+  `(effects ...)`. Headers without variadic functions keep byte-identical
+  output; non-baseline targets reject variadic declarations with
+  `E_UNSUPPORTED` `variadic C functions require the baseline x86-64 SysV
+  target`. Fixed parameters keep all existing validation. `...` in any
+  non-final position, repeated `...`, missing/trailing commas, `void` mixed
+  with `...`, `...` in fields/typedefs/globals, variadic callbacks
+  (`variadic callbacks are not supported by bindgen`) and variadic function
+  definitions remain stable rejections. `tests/bindgen_smoke.py` adds
+  positive generation/determinism/byte-stability checks and a real clang
+  `-std=c2x` variadic C library (`vsum`, `vmix`, `vfmt`, `vpair_sum`,
+  `vscale`, `vlog`, `vbare`) exercised through `ffi-check`/`ffi-run`/
+  `ffi-emit-llvm` with dynamic `.so` and static `.a` two-backend parity,
+  default argument promotions, aggregate fixed parameters and negative
+  matrix coverage; docs, skills and `tests/docs_drift_smoke.py` are synced.
+
 - Support file-scope `_Static_assert` and C23 `static_assert` declarations in
   bindgen (`src/ffi/bindgen.c`, `include/anlangc/bindgen.h`,
   `tests/bindgen_smoke.py`, `make bindgen-test` / `BINDGEN_OK`): `anlangc

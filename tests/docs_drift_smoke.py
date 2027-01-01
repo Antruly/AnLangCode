@@ -425,6 +425,9 @@ DOC_ASSERTIONS = [
             "static assertion failed in bindgen constant expression",
             "static assertions are only supported at file scope in bindgen",
             "expected string literal message in static assertion",
+            "variadic C functions require the baseline x86-64 SysV target",
+            "(variadic true)",
+            "variadic callbacks are not supported by bindgen",
         ],
         "paths": [
             "tests/win_native_smoke.py",
@@ -459,6 +462,10 @@ DOC_ASSERTIONS = [
             ("src/ffi/bindgen.c",
              "expected string literal message in static assertion"),
             ("include/anlangc/bindgen.h", "_Static_assert"),
+            ("src/ffi/bindgen.c",
+             "variadic C functions require the baseline x86-64 SysV target"),
+            ("src/ffi/bindgen.c", "(variadic true)"),
+            ("include/anlangc/bindgen.h", "(variadic true)"),
         ],
     },
     {

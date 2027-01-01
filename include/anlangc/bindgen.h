@@ -38,11 +38,16 @@ typedef struct anl_bindgen_options {
  * definitions without initializer) emit deterministic `(globals ...)`
  * entries with `(symbol "...")` and `mutable false` for top-level const
  * object types (including typedef-resolved const and const pointer objects).
- * Variadics, bitfields, anonymous nested aggregates, flexible/zero/
- * unspecified arrays, pointer-to-array types, multidimensional array
- * parameters, array returns, arrays of function pointers, static or
- * initialized definitions, array or function-pointer globals, and function
- * definitions are rejected with diagnostics. Quoted local `#include "..."`
+ * Variadic C function prototypes (a trailing `...` after zero or more fixed
+ * parameters, including the C23 bare `...` form) are accepted only on the
+ * baseline x86-64 SysV target and emitted with `(variadic true)` after
+ * `(ret ...)`; fixed parameters keep the usual validation, non-baseline
+ * targets reject variadic functions, and variadic callbacks remain rejected.
+ * Bitfields, anonymous nested aggregates, flexible/zero/unspecified arrays,
+ * pointer-to-array types, multidimensional array parameters, array returns,
+ * arrays of function pointers, static or initialized definitions, array or
+ * function-pointer globals, and function definitions are rejected with
+ * diagnostics. Quoted local `#include "..."`
  * directives are resolved relative to the including header (when
  * `source_path` is provided), expanded once per canonical file identity, and
  * inlined before parsing. Angle-bracket `#include <...>` directives are
