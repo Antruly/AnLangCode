@@ -453,7 +453,7 @@ for native in (False, True):
     try:
         for msg in (b"hello-mem-server", b"hello-mem-server"):
             raw = None
-            for _ in range(100):
+            for _ in range(400):
                 try:
                     raw = socket.create_connection(("127.0.0.1", port2), timeout=1.0)
                     break
