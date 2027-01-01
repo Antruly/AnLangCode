@@ -22,7 +22,11 @@ expressions for enum member values and fixed array lengths (literals,
 character literals, parentheses, unary/binary/ternary operators and
 previously declared enum constants with stable rejections for division by
 zero, out-of-range shifts, unknown/forward/self references, sizeof/casts,
-assignment/comma/float/string forms and over-deep nesting), and explicit
+assignment/comma/float/string forms and over-deep nesting), object-like
+integer `#define`/`#undef` macros resolved only inside those constant
+expressions (nested/recursive expansion with bounded depth, quoted includes,
+redefinition/undef/ordering rules and malformed/function-like/body/type-name
+rejections), and explicit
 rejections for
 unsupported aggregate, callback boundary, flexible/zero/unspecified arrays,
 pointer-to-array, variadic, bitfield, static/initialized/array/void/opaque/
@@ -2742,6 +2746,232 @@ int take_sized(struct sized v);
     CHECK_COUNT += 1
 
 
+def expect_integer_macros():
+    global CHECK_COUNT
+    macdir = TMP / "macro_pos"
+    (macdir / "inc").mkdir(parents=True)
+    (macdir / "inc" / "macro_defs.h").write_text(
+        "#define MAC_FROM_INCLUDE 14\n"
+        "#define MAC_INC_REF (MAC_FROM_INCLUDE + MAC_CONST)\n")
+    header = macdir / "macros.h"
+    header.write_text('''#include <stdint.h>
+
+#define MAC_CONST 4
+#define MAC_SHIFT (1u << 3)
+#define MAC_ALIAS (MAC_SHIFT + MAC_CONST)
+#define MAC_NEST MAC_ALIAS + (MAC_CONST * 2)
+#define MAC_REDEF 7
+#undef MAC_REDEF
+#define MAC_REDEF 9
+#define MAC_SAME 11
+#define MAC_SAME 11
+#define MAC_COMMENT 6 // trailing line comment
+#define MAC_BLOCK_COMMENT 5 /* trailing block comment */
+#define MAC_EXPR ((MAC_CONST + 1) * 2 - 1)
+#define MAC_MULTILINE (1 + \
+  2)
+#undef NEVER_DEFINED_MACRO
+#define MAC_EMPTY
+#define MAC_EMPTY_COMMENT /* include-guard style */
+
+enum mac_base { mac_low = 3, mac_high = 9 };
+#define MAC_ENUM_REF (mac_high - mac_low)
+#include "inc/macro_defs.h"
+
+enum mac_values {
+  mv_const = MAC_CONST,
+  mv_shift = MAC_SHIFT,
+  mv_alias = MAC_ALIAS,
+  mv_nest = MAC_NEST,
+  mv_redef = MAC_REDEF,
+  mv_same = MAC_SAME,
+  mv_comment = MAC_COMMENT,
+  mv_block = MAC_BLOCK_COMMENT,
+  mv_expr = MAC_EXPR,
+  mv_multiline = MAC_MULTILINE,
+  mv_enum_ref = MAC_ENUM_REF,
+  mv_inc = MAC_FROM_INCLUDE,
+  mv_inc_ref = MAC_INC_REF
+};
+
+typedef int mac_arr[MAC_CONST];
+typedef int mac_expr_arr[MAC_EXPR];
+struct mac_sized {
+  int data[MAC_ALIAS];
+  char tail[MAC_CONST + 1];
+};
+struct mac_arrays {
+  mac_arr a;
+  mac_expr_arr b;
+};
+
+int take_mac_arrays(struct mac_arrays v);
+int32_t mac_values_sum(void);
+int32_t mac_struct_size(void);
+int32_t mac_shift_value(void);
+''')
+    src = TMP / "macros.c"
+    src.write_text('''#include "macros.h"
+int32_t mac_values_sum(void) {
+  return (int32_t)(mv_const + mv_shift + mv_alias + mv_nest +
+                   mv_redef + mv_same + mv_comment + mv_block +
+                   mv_expr + mv_multiline + mv_enum_ref +
+                   mv_inc + mv_inc_ref);
+}
+int32_t mac_struct_size(void) { return (int32_t)sizeof(struct mac_sized); }
+int32_t mac_shift_value(void) { return (int32_t)MAC_SHIFT; }
+''')
+    lib = TMP / "libmacros.so"
+    cc = run([CLANG, "-shared", "-fPIC", "-std=c23", "-I", macdir, src,
+              "-o", lib])
+    if cc.returncode != 0:
+        fail("compile integer macro C library", cc)
+    obj = TMP / "macros.o"
+    cc_obj = run([CLANG, "-c", "-O2", "-fPIC", "-std=c23", "-I", macdir,
+                  src, "-o", obj])
+    if cc_obj.returncode != 0:
+        fail("compile integer macro static C object", cc_obj)
+    static_lib = TMP / "libmacros.a"
+    ar = run([AR, "rcs", static_lib, obj])
+    if ar.returncode != 0:
+        fail("archive integer macro C library", ar)
+
+    binding = TMP / "macros.anlbind"
+    p = bindgen(header, binding, link_name="macros", runtime_name=str(lib),
+                binding_id="example.macros")
+    if p.returncode != 0:
+        fail("bindgen integer macros positive", p)
+    text = binding.read_text()
+    expected = [
+        "(value mac_low 3)",
+        "(value mac_high 9)",
+        "(value mv_const 4)",
+        "(value mv_shift 8)",
+        "(value mv_alias 12)",
+        "(value mv_nest 20)",
+        "(value mv_redef 9)",
+        "(value mv_same 11)",
+        "(value mv_comment 6)",
+        "(value mv_block 5)",
+        "(value mv_expr 9)",
+        "(value mv_multiline 3)",
+        "(value mv_enum_ref 6)",
+        "(value mv_inc 14)",
+        "(value mv_inc_ref 18)",
+        "(array c-int 4)",
+        "(array c-int 9)",
+        "(field a (array c-int 4))",
+        "(field b (array c-int 9))",
+        "(layout-check (size 52) (align 4) (offset a 0) (offset b 16))",
+    ]
+    for needle in expected:
+        if needle not in text:
+            fail(f"bindgen integer macro output missing {needle!r}",
+                 extra=text)
+    if ("(layout-check (size 56) (align 4) (offset data 0) "
+            "(offset tail 48))") not in text:
+        fail("bindgen integer macro layout mismatch", extra=text)
+
+    # API/two-backend parity with a clang-compiled C library that uses the
+    # same macros for enum values and array sizes.
+    app = TMP / "macros_app.anl"
+    app.write_text('''(anl 1 (module macros.app)
+  (fn main (params) (ret i32) (effects io alloc abort task)
+    (println (unsafe (call.extern example.macros mac_values_sum)))
+    (println (unsafe (call.extern example.macros mac_struct_size)))
+    (println (unsafe (call.extern example.macros mac_shift_value)))
+    (return (const i32 0))))
+''')
+    expected_out = b"125\n56\n8\n"
+    chk = run([ANLANG, "ffi-check", ABI, binding, app])
+    if chk.returncode != 0 or b"ffi check ok:" not in chk.stdout:
+        fail("ffi-check generated integer macro binding", chk)
+    ir = run([ANLANG, "ffi-run", ABI, binding, app])
+    if ir.returncode != 0 or ir.stderr or ir.stdout != expected_out + b"0\n":
+        fail("ffi-run generated integer macro binding mismatch",
+             extra=f"stdout={ir.stdout!r}", proc=ir)
+    ll = TMP / "macros_app.ll"
+    em = run([ANLANG, "ffi-emit-llvm", ABI, binding, app, ll])
+    if em.returncode != 0 or em.stderr or not ll.exists():
+        fail("ffi-emit-llvm generated integer macro binding", em)
+    exe = TMP / "macros_app.bin"
+    cc = run([CLANG, "-O2", ll, "-o", exe, f"-L{TMP}", "-lmacros",
+              f"-Wl,-rpath,{TMP}", "-lm", "-ldl"])
+    if cc.returncode != 0 or cc.stderr:
+        fail("clang link generated integer macro binding IR", cc)
+    rn = subprocess.run([str(exe)], cwd=str(ROOT), env=clean_env(),
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        timeout=60)
+    if rn.returncode != 0 or rn.stderr or rn.stdout != expected_out:
+        fail("native generated integer macro binding mismatch",
+             extra=f"stdout={rn.stdout!r} expected={expected_out!r}")
+    static_exe = TMP / "macros_app_static.bin"
+    cc_s = run([CLANG, "-O2", ll, static_lib, "-o", static_exe, "-lm",
+                "-ldl"])
+    if cc_s.returncode != 0 or cc_s.stderr:
+        fail("clang static link generated integer macro binding IR", cc_s)
+    rns = subprocess.run([str(static_exe)], cwd=str(ROOT), env=clean_env(),
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         timeout=60)
+    if rns.returncode != 0 or rns.stderr or rns.stdout != expected_out:
+        fail("native static generated integer macro binding mismatch",
+             extra=f"stdout={rns.stdout!r} expected={expected_out!r}")
+    CHECK_COUNT += 1
+
+    # #define/#undef inside #if 0 are still processed unconditionally
+    # (conditionals are not evaluated, consistent with quoted includes).
+    cond_header = TMP / "macro_if0.h"
+    cond_header.write_text(
+        "#if 0\n#define COND_MACRO 8\n#undef COND_MACRO\n"
+        "#define COND_MACRO 13\n#endif\n"
+        "enum e { a = COND_MACRO };\nint f(void);\n")
+    pcond = bindgen(cond_header, None, binding_id="example.maccond")
+    if pcond.returncode != 0:
+        fail("bindgen macro inside #if 0", pcond)
+    if "(value a 13)" not in pcond.stdout.decode():
+        fail("bindgen macro inside #if 0 wrong value", proc=pcond)
+    CHECK_COUNT += 1
+
+    # 32 nested macro expansions are accepted (depth limit boundary).
+    chain_lines = [f"#define M{i} M{i + 1}\n" for i in range(31)]
+    chain_lines.append("#define M31 7\n")
+    chain_header = TMP / "macro_depth_ok.h"
+    chain_header.write_text("".join(chain_lines) +
+                            "enum e { a = M0 };\nint f(void);\n")
+    pchain = bindgen(chain_header, None, binding_id="example.depthok")
+    if pchain.returncode != 0:
+        fail("bindgen macro depth 32 positive", pchain)
+    if "(value a 7)" not in pchain.stdout.decode():
+        fail("bindgen macro depth 32 wrong value", proc=pchain)
+    CHECK_COUNT += 1
+
+    # Function-like macros remain skipped and do not alter prior output:
+    # the HEADER fixture with GEN_TAG(x) must match a header without it
+    # byte-for-byte.
+    stripped_lines = []
+    skip_cont = False
+    for ln in HEADER.splitlines():
+        if ln.startswith("#define GEN_TAG"):
+            skip_cont = ln.endswith("\\")
+            continue
+        if skip_cont:
+            skip_cont = ln.endswith("\\")
+            continue
+        stripped_lines.append(ln)
+    plain_header = TMP / "gen_no_fn_macro.h"
+    plain_header.write_text("\n".join(stripped_lines) + "\n")
+    full_out = TMP / "gen_full_macro.anlbind"
+    plain_out = TMP / "gen_plain_macro.anlbind"
+    pf = bindgen(TMP / "gen.h", full_out)
+    pp = bindgen(plain_header, plain_out)
+    if pf.returncode != 0 or pp.returncode != 0:
+        fail("bindgen function-like macro stability", pf if pf.returncode else pp)
+    if full_out.read_bytes() != plain_out.read_bytes():
+        fail("function-like macro changed prior header output",
+             extra=full_out.read_text())
+    CHECK_COUNT += 1
+
+
 def expect_rejections():
     global NEG_COUNT
     cases = [
@@ -3079,6 +3309,78 @@ def expect_rejections():
         ("array_expr_negative_length",
          "struct expr { int data[1 - 2]; }; int f(struct expr e);",
          "E_UNSUPPORTED", "positive integer constant"),
+        ("macro_function_like_const_expr",
+         "#define FN(x) ((x) + 1)\nenum e { a = FN(2) };",
+         "E_TYPE_INVALID", "unknown enum constant 'FN'"),
+        ("macro_empty_name",
+         "#define\nenum e { a = 1 };",
+         "FORMAT", "malformed #define directive: expected macro name"),
+        ("macro_invalid_name",
+         "#define 1X 2\nenum e { a = 1 };",
+         "FORMAT", "malformed #define directive: invalid macro name"),
+        ("macro_empty_body_used",
+         "#define EMPTY\nenum e { a = EMPTY };",
+         "E_TYPE_INVALID", "macro 'EMPTY' has no value in constant expression"),
+        ("macro_comment_only_body_used",
+         "#define EMPTY /* nothing */\nenum e { a = EMPTY };",
+         "E_TYPE_INVALID", "macro 'EMPTY' has no value in constant expression"),
+        ("macro_missing_body_whitespace",
+         "#define X+1 2\nenum e { a = 1 };",
+         "FORMAT", "malformed #define directive: expected macro body"),
+        ("macro_differing_redefinition",
+         "#define X 1\n#define X 2\nenum e { a = X };",
+         "FORMAT", "differing redefinition of macro 'X'"),
+        ("macro_self_reference",
+         "#define SELF (SELF + 1)\nenum e { a = SELF };",
+         "E_TYPE_INVALID", "macro expansion depth exceeds limit of 32"),
+        ("macro_mutual_cycle",
+         "#define A B\n#define B A\nenum e { a = A };",
+         "E_TYPE_INVALID", "macro expansion depth exceeds limit of 32"),
+        ("macro_forward_reference",
+         "enum e { a = LATE };\n#define LATE 3\nint f(void);",
+         "E_TYPE_INVALID", "unknown enum constant 'LATE'"),
+        ("macro_after_undef",
+         "#define GONE 3\n#undef GONE\nenum e { a = GONE };",
+         "E_TYPE_INVALID", "unknown enum constant 'GONE'"),
+        ("macro_undef_missing_name",
+         "#define X 1\n#undef\nenum e { a = X };",
+         "FORMAT", "malformed #undef directive: expected macro name"),
+        ("macro_undef_trailing_tokens",
+         "#define X 1\n#undef X extra\nenum e { a = X };",
+         "FORMAT", "malformed #undef directive: unexpected tokens"),
+        ("macro_body_sizeof",
+         "#define M sizeof(int)\nenum e { a = M };",
+         "E_UNSUPPORTED", "sizeof is not supported"),
+        ("macro_body_cast",
+         "#define M (int)3\nenum e { a = M };",
+         "E_UNSUPPORTED", "casts are not supported"),
+        ("macro_body_float",
+         "#define M 1.5\nenum e { a = M };",
+         "E_UNSUPPORTED", "floating-point literals are not supported"),
+        ("macro_body_string",
+         "#define M \"a//b\"\nenum e { a = M };",
+         "E_UNSUPPORTED", "string literals are not supported"),
+        ("macro_body_assignment",
+         "#define M (1 = 2)\nenum e { a = M };",
+         "FORMAT", "expected ')' in constant expression"),
+        ("macro_body_comma",
+         "#define M (1, 2)\nenum e { a = M };",
+         "FORMAT", "expected ')' in constant expression"),
+        ("macro_type_name",
+         "#define MYTYPE int\nMYTYPE f(void);",
+         "E_UNSUPPORTED", "unsupported or undeclared C type"),
+        ("macro_body_div_zero",
+         "#define M (1 / 0)\nenum e { a = M };",
+         "E_TYPE_INVALID", "division by zero in constant expression"),
+        ("macro_body_mod_zero_array",
+         "#define M (1 % 0)\nstruct s { int data[M]; }; int f(struct s x);",
+         "E_TYPE_INVALID", "modulo by zero in constant expression"),
+        ("macro_body_shift_out_of_range",
+         "#define M (1 << 64)\nenum e { a = M };",
+         "E_TYPE_INVALID", "shift count is out of range"),
+        ("macro_trailing_tokens",
+         "#define M 1 2\nenum e { a = M };",
+         "FORMAT", "unexpected token after macro expansion"),
         ("struct_array_literal_overflow",
          "struct huge { int data[999999999999999999999999]; }; "
          "int f(struct huge h);",
@@ -3176,6 +3478,24 @@ def expect_rejections():
             fail(f"bindgen negative {name}: wrote output on rejection")
         NEG_COUNT += 1
 
+    # 33 nested macro expansions exceed the documented expansion depth bound.
+    deep_lines = [f"#define D{i} D{i + 1}\n" for i in range(32)]
+    deep_lines.append("#define D32 7\n")
+    deep_h = TMP / "neg_macro_depth_bound.h"
+    deep_h.write_text("".join(deep_lines) +
+                      "enum e { a = D0 };\nint f(void);\n")
+    deep_out = TMP / "neg_macro_depth_bound.anlbind"
+    pd = bindgen(deep_h, deep_out)
+    if pd.returncode != 1:
+        fail("bindgen macro depth 33: expected exit 1", pd)
+    err = pd.stderr.decode("utf-8", "replace")
+    if ("E_TYPE_INVALID" not in err or
+            "macro expansion depth exceeds limit of 32" not in err):
+        fail("bindgen macro depth 33: missing diagnostic", pd)
+    if deep_out.exists():
+        fail("bindgen macro depth 33: wrote output on rejection")
+    NEG_COUNT += 1
+
     # Invalid CLI option values are binding errors, not silently accepted.
     good_header = TMP / "good.h"
     good_header.write_text("int add(int a, int b);\n")
@@ -3223,6 +3543,7 @@ try:
     expect_globals()
     expect_local_includes()
     expect_constant_expressions()
+    expect_integer_macros()
     expect_rejections()
 finally:
     shutil.rmtree(TMP, ignore_errors=True)

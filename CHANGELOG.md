@@ -11,6 +11,37 @@ conventional commit subjects.
 
 ### Added
 
+- Support object-like integer `#define`/`#undef` macros in bindgen constant
+  expressions (`src/ffi/bindgen.c`, `tests/bindgen_smoke.py`,
+  `make bindgen-test` / `BINDGEN_OK`): header preprocessing now records
+  `#define NAME BODY` object-like macros and `#undef NAME` in an
+  inclusion-ordered parser table (function-like `NAME(` macros remain skipped
+  and unrecorded; identical redefinition is allowed; differing redefinition
+  without `#undef` and malformed definitions including missing/invalid names
+  and invalid body separators are stable `FORMAT` rejections; empty or
+  comment-only object-like bodies (`#define GUARD`) stay accepted and are
+  rejected only when used in a constant expression;
+  directives inside `#if 0` are still processed unconditionally).
+  The bounded integer constant-expression evaluator resolves identifiers that
+  are not previously declared enum constants against the macro table active at
+  the use position, recursively evaluating the macro body as a full integer
+  constant expression with the same grammar, 64-bit signed wrap/unsigned-wins
+  rules and UB rejections anchored at the outermost use site; forward
+  references and use after `#undef` remain `unknown enum constant`, self/mutual
+  recursion and depth beyond 32 are `E_TYPE_INVALID`
+  (`macro expansion depth exceeds limit of 32`), and trailing tokens in a
+  macro body are `FORMAT` (`unexpected token after macro expansion in constant
+  expression`). Macros never substitute declaration/type tokens (macro type
+  names stay unknown-type rejections) and the main lexer is untouched so
+  pre-existing headers (including function-like macros) produce byte-identical
+  `.anlbind` output. Tests cover macro enum initializers, expression array
+  lengths/layout checks, quoted-include macros, redefinition/undef rules, a
+  real clang-compiled C macro library with dynamic/static two-backend parity,
+  the 32/33 depth boundary, and the full macro rejection matrix;
+  `docs/C_FFI.md` §2.1/§9, `docs/ANLBIND_FORMAT.md` §3, `docs/AI_TOOLING.md`,
+  `docs/LANGUAGE_COMPLETION.md`, `BACKLOG_AUDIT.md`, `.claude/skills`
+  and `CHANGELOG.md` are synced.
+
 - Handle payload borrow captures S3b-h slice
   (`docs/CLOSURES.md`, `make closures-borrow-mut-handle-test` /
   `tests/closures_borrow_mut_handle_smoke.py`, marker

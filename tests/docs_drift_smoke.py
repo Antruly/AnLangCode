@@ -392,6 +392,9 @@ DOC_ASSERTIONS = [
             "--target windows build --shared",
             "PE32+",
             "make win-native-test",
+            "对象式整数宏",
+            "differing redefinition of macro",
+            "macro expansion depth exceeds limit of 32",
         ],
         "paths": [
             "tests/win_native_smoke.py",

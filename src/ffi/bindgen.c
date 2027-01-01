@@ -213,6 +213,15 @@ typedef struct bg_include_state {
   const char *source_path;
 } bg_include_state;
 
+typedef struct bg_macro_event {
+  size_t pos;
+  bool is_define;
+  const char *name;
+  size_t name_len;
+  const char *body;
+  size_t body_len;
+} bg_macro_event;
+
 typedef struct bg_parser {
   anl_arena *arena;
   const char *src;
@@ -241,6 +250,9 @@ typedef struct bg_parser {
   size_t orig_len;
   bg_src_seg *segments;
   size_t segment_count;
+  bg_macro_event *macro_events;
+  size_t macro_event_count;
+  size_t macro_event_cap;
 } bg_parser;
 
 static void *bg_alloc(bg_parser *p, size_t count, size_t size) {
@@ -654,6 +666,248 @@ static size_t bg_directive_end(const char *s, size_t len, size_t i) {
   return len;
 }
 
+static bool bg_macro_event_push(bg_parser *p, bg_macro_event event) {
+  if (p->macro_event_count == p->macro_event_cap) {
+    const size_t new_cap =
+        p->macro_event_cap == 0u ? 8u : p->macro_event_cap * 2u;
+    bg_macro_event *grown =
+        (bg_macro_event *)bg_alloc(p, new_cap, sizeof(bg_macro_event));
+    if (grown == NULL) {
+      return false;
+    }
+    if (p->macro_event_count > 0u) {
+      memcpy(grown, p->macro_events,
+             p->macro_event_count * sizeof(bg_macro_event));
+    }
+    p->macro_events = grown;
+    p->macro_event_cap = new_cap;
+  }
+  p->macro_events[p->macro_event_count++] = event;
+  return true;
+}
+
+/* Returns the active definition for `name` right now (during preprocessing,
+ * after all events recorded so far). */
+static const bg_macro_event *bg_macro_active_now(bg_parser *p,
+                                                 const char *name,
+                                                 size_t name_len) {
+  const bg_macro_event *active = NULL;
+  for (size_t i = 0; i < p->macro_event_count; ++i) {
+    const bg_macro_event *ev = &p->macro_events[i];
+    if (ev->name_len == name_len && memcmp(ev->name, name, name_len) == 0) {
+      active = ev->is_define ? ev : NULL;
+    }
+  }
+  return active;
+}
+
+/* Looks up a macro visible at expanded-source offset `use_pos`. Events are
+ * recorded in inclusion order with nondecreasing positions, so later
+ * definitions/undefs only affect uses at or after them. */
+static bool bg_macro_lookup(bg_parser *p, size_t use_pos, const char *name,
+                            size_t name_len, const char **body,
+                            size_t *body_len) {
+  const bg_macro_event *active = NULL;
+  for (size_t i = 0; i < p->macro_event_count; ++i) {
+    const bg_macro_event *ev = &p->macro_events[i];
+    if (ev->pos > use_pos) {
+      continue;
+    }
+    if (ev->name_len == name_len && memcmp(ev->name, name, name_len) == 0) {
+      active = ev->is_define ? ev : NULL;
+    }
+  }
+  if (active == NULL) {
+    return false;
+  }
+  *body = active->body;
+  *body_len = active->body_len;
+  return true;
+}
+
+static bool bg_is_macro_ident_start(char c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+}
+
+static bool bg_is_macro_ident_char(char c) {
+  return bg_is_macro_ident_start(c) || (c >= '0' && c <= '9');
+}
+
+static bool bg_handle_define(bg_parser *p, bg_include_state *st,
+                             const char *file_path, bool top_level,
+                             size_t line, size_t col,
+                             size_t diag_start, size_t diag_end,
+                             const char *logical, size_t n,
+                             size_t after_word) {
+  size_t pos = bg_skip_directive_ws(logical, n, after_word);
+  if (pos >= n) {
+    return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
+                       diag_end, ANL_DIAG_FORMAT,
+                       "malformed #define directive: expected macro name");
+  }
+  if (!bg_is_macro_ident_start(logical[pos])) {
+    return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
+                       diag_end, ANL_DIAG_FORMAT,
+                       "malformed #define directive: invalid macro name");
+  }
+  const size_t name_start = pos;
+  pos += 1u;
+  while (pos < n && bg_is_macro_ident_char(logical[pos])) {
+    pos += 1u;
+  }
+  const size_t name_len = pos - name_start;
+  /* Function-like macro: '(' immediately follows the name with no
+   * whitespace. Keep the pre-existing behaviour of skipping it silently. */
+  if (pos < n && logical[pos] == '(') {
+    return true;
+  }
+  /* Empty object-like bodies (`#define GUARD` or comment-only) are valid C
+   * and common include guards; record them with an empty body so they stay
+   * accepted, and reject only when used in an integer constant expression. */
+  size_t body_start = n;
+  size_t body_len = 0;
+  if (pos < n) {
+    if (!(logical[pos] == ' ' || logical[pos] == '\t' ||
+          logical[pos] == '\r' || logical[pos] == '\f' ||
+          logical[pos] == '\v' ||
+          (logical[pos] == '/' && pos + 1u < n &&
+           (logical[pos + 1u] == '*' || logical[pos + 1u] == '/')))) {
+      return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
+                         diag_end, ANL_DIAG_FORMAT,
+                         "malformed #define directive: expected macro body");
+    }
+    body_start = bg_skip_directive_ws(logical, n, pos);
+    size_t k = body_start;
+    size_t last_sig = body_start;
+    while (k < n) {
+      if (logical[k] == '\'' || logical[k] == '"') {
+        const char quote = logical[k];
+        k += 1u;
+        while (k < n && logical[k] != quote) {
+          if (logical[k] == '\\' && k + 1u < n) {
+            k += 1u;
+          }
+          k += 1u;
+        }
+        if (k < n) {
+          k += 1u;
+        }
+        last_sig = k;
+        continue;
+      }
+      if (logical[k] == '/' && k + 1u < n && logical[k + 1u] == '*') {
+        k += 2u;
+        bool closed = false;
+        while (k + 1u < n) {
+          if (logical[k] == '*' && logical[k + 1u] == '/') {
+            k += 2u;
+            closed = true;
+            break;
+          }
+          k += 1u;
+        }
+        if (!closed) {
+          k = n;
+        }
+        continue;
+      }
+      if (logical[k] == '/' && k + 1u < n && logical[k + 1u] == '/') {
+        break;
+      }
+      if (logical[k] == ' ' || logical[k] == '\t' || logical[k] == '\r' ||
+          logical[k] == '\f' || logical[k] == '\v') {
+        k += 1u;
+        continue;
+      }
+      last_sig = k + 1u;
+      k += 1u;
+    }
+    if (last_sig > body_start) {
+      body_len = last_sig - body_start;
+    }
+  }
+  const bg_macro_event *active =
+      bg_macro_active_now(p, logical + name_start, name_len);
+  if (active != NULL) {
+    if (active->body_len == body_len &&
+        memcmp(active->body, logical + body_start, body_len) == 0) {
+      return true; /* identical redefinition is allowed */
+    }
+    return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
+                       diag_end, ANL_DIAG_FORMAT,
+                       "differing redefinition of macro '%.*s'",
+                       (int)name_len, logical + name_start);
+  }
+  char *name_copy = bg_strndup(p, logical + name_start, name_len);
+  if (name_copy == NULL) {
+    return false;
+  }
+  char *body_copy = bg_strndup(p, logical + body_start, body_len);
+  if (body_copy == NULL) {
+    return false;
+  }
+  bg_macro_event ev;
+  memset(&ev, 0, sizeof ev);
+  ev.pos = st->out.len;
+  ev.is_define = true;
+  ev.name = name_copy;
+  ev.name_len = name_len;
+  ev.body = body_copy;
+  ev.body_len = body_len;
+  if (!bg_macro_event_push(p, ev)) {
+    return false;
+  }
+  return true;
+}
+
+static bool bg_handle_undef(bg_parser *p, bg_include_state *st,
+                            const char *file_path, bool top_level,
+                            size_t line, size_t col,
+                            size_t diag_start, size_t diag_end,
+                            const char *logical, size_t n,
+                            size_t after_word) {
+  size_t pos = bg_skip_directive_ws(logical, n, after_word);
+  if (pos >= n) {
+    return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
+                       diag_end, ANL_DIAG_FORMAT,
+                       "malformed #undef directive: expected macro name");
+  }
+  if (!bg_is_macro_ident_start(logical[pos])) {
+    return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
+                       diag_end, ANL_DIAG_FORMAT,
+                       "malformed #undef directive: invalid macro name");
+  }
+  const size_t name_start = pos;
+  pos += 1u;
+  while (pos < n && bg_is_macro_ident_char(logical[pos])) {
+    pos += 1u;
+  }
+  const size_t name_len = pos - name_start;
+  const size_t after = bg_skip_directive_ws(logical, n, pos);
+  if (after != n) {
+    return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
+                       diag_end, ANL_DIAG_FORMAT,
+                       "malformed #undef directive: unexpected tokens after "
+                       "macro name");
+  }
+  char *name_copy = bg_strndup(p, logical + name_start, name_len);
+  if (name_copy == NULL) {
+    return false;
+  }
+  bg_macro_event ev;
+  memset(&ev, 0, sizeof ev);
+  ev.pos = st->out.len;
+  ev.is_define = false;
+  ev.name = name_copy;
+  ev.name_len = name_len;
+  ev.body = NULL;
+  ev.body_len = 0;
+  if (!bg_macro_event_push(p, ev)) {
+    return false;
+  }
+  return true;
+}
+
 static bool bg_expand_file(bg_parser *p, bg_include_state *st,
                            const char *file_path, const char *data, size_t len,
                            bool top_level, size_t anchor, unsigned depth) {
@@ -731,7 +985,13 @@ static bool bg_expand_file(bg_parser *p, bg_include_state *st,
       const bool is_include =
           pos - word_start == 7u &&
           memcmp(logical + word_start, "include", 7u) == 0;
-      if (!is_include) {
+      const bool is_define =
+          pos - word_start == 6u &&
+          memcmp(logical + word_start, "define", 6u) == 0;
+      const bool is_undef =
+          pos - word_start == 5u &&
+          memcmp(logical + word_start, "undef", 5u) == 0;
+      if (!is_include && !is_define && !is_undef) {
         bg_pos_advance(data, i, dir_end, &line, &col);
         i = dir_end;
         line_prefix = dir_end > 0u && data[dir_end - 1u] == '\n';
@@ -739,6 +999,28 @@ static bool bg_expand_file(bg_parser *p, bg_include_state *st,
       }
       const size_t diag_start = top_level ? i : anchor;
       const size_t diag_end = top_level ? dir_end : anchor;
+      if (is_define || is_undef) {
+        if (!bg_copy_slice(p, st, data, copy_from, i, top_level, file_path,
+                           copy_line, copy_col, anchor)) {
+          return false;
+        }
+        const bool handled =
+            is_define
+                ? bg_handle_define(p, st, file_path, top_level, line, col,
+                                   diag_start, diag_end, logical, n, pos)
+                : bg_handle_undef(p, st, file_path, top_level, line, col,
+                                  diag_start, diag_end, logical, n, pos);
+        if (!handled) {
+          return false;
+        }
+        bg_pos_advance(data, i, dir_end, &line, &col);
+        i = dir_end;
+        copy_from = i;
+        copy_line = line;
+        copy_col = col;
+        line_prefix = dir_end > 0u && data[dir_end - 1u] == '\n';
+        continue;
+      }
       pos = bg_skip_directive_ws(logical, n, pos);
       if (pos >= n) {
         return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
@@ -2819,6 +3101,7 @@ static bool bg_push_enum_value(bg_parser *p, bg_named *entry,
 /* ---- Bounded integer constant expressions ---------------------------- */
 
 #define BG_CEXPR_MAX_DEPTH 64u
+#define BG_CEXPR_MACRO_MAX_DEPTH 32u
 
 typedef enum bg_cexpr_tok_kind {
   CE_TOK_EOF = 0,
@@ -2841,9 +3124,16 @@ typedef struct bg_cexpr_tok {
 typedef struct bg_cexpr_ctx {
   bg_parser *p;
   const char *context; /* "enum value" or "array length" */
+  const char *src;
+  size_t len;
   size_t pos;
   size_t expr_start;
   unsigned depth;
+  unsigned macro_depth;
+  size_t use_pos;
+  bool anchored;
+  size_t anchor_start;
+  size_t anchor_end;
   bg_cexpr_tok tok;
 } bg_cexpr_ctx;
 
@@ -2872,7 +3162,10 @@ static bool bg_cexpr_fail(bg_cexpr_ctx *ctx, size_t start, size_t end,
                           anl_diag_code code, const char *fmt, ...) {
   va_list args;
   va_start(args, fmt);
-  const bool ok = bg_failv(ctx->p, start, end, code, fmt, args);
+  const size_t span_start = ctx->anchored ? ctx->anchor_start : start;
+  const size_t span_end = ctx->anchored ? ctx->anchor_end : end;
+  const bool ok =
+      bg_failv(ctx->p, span_start, span_end, code, fmt, args);
   va_end(args);
   return ok;
 }
@@ -2928,8 +3221,8 @@ static bool bg_cexpr_tok_is_name(const bg_cexpr_tok *t, const char *name) {
  * header source. Keeps the main bindgen lexer untouched so all previously
  * accepted headers lex exactly as before. */
 static bool bg_cexpr_lex(bg_cexpr_ctx *ctx) {
-  const char *s = ctx->p->src;
-  const size_t n = ctx->p->len;
+  const char *s = ctx->src;
+  const size_t n = ctx->len;
   size_t i = ctx->pos;
   for (;;) {
     while (i < n && bg_cexpr_is_blank(s[i])) {
@@ -3463,6 +3756,43 @@ static bool bg_cexpr_is_type_keyword(const bg_cexpr_tok *t) {
 
 static bool bg_cexpr_parse_ternary(bg_cexpr_ctx *ctx, bg_cval *out);
 
+/* Evaluates a macro replacement body as a full integer constant expression.
+ * All diagnostics inside the body are anchored at the outermost use site. */
+static bool bg_cexpr_eval_macro(bg_parser *p, const char *context,
+                                size_t use_pos, size_t anchor_start,
+                                size_t anchor_end, const char *body,
+                                size_t body_len, unsigned macro_depth,
+                                bg_cval *out) {
+  bg_cexpr_ctx mctx;
+  memset(&mctx, 0, sizeof mctx);
+  mctx.p = p;
+  mctx.context = context;
+  mctx.src = body;
+  mctx.len = body_len;
+  mctx.pos = 0;
+  mctx.expr_start = 0;
+  mctx.depth = 0;
+  mctx.macro_depth = macro_depth;
+  mctx.use_pos = use_pos;
+  mctx.anchored = true;
+  mctx.anchor_start = anchor_start;
+  mctx.anchor_end = anchor_end;
+  if (!bg_cexpr_lex(&mctx)) {
+    return false;
+  }
+  bg_cval value;
+  if (!bg_cexpr_parse_ternary(&mctx, &value)) {
+    return false;
+  }
+  if (mctx.tok.kind != CE_TOK_EOF) {
+    return bg_cexpr_fail(&mctx, mctx.tok.start, mctx.tok.end, ANL_DIAG_FORMAT,
+                         "unexpected token after macro expansion in constant "
+                         "expression");
+  }
+  *out = value;
+  return true;
+}
+
 static bool bg_cexpr_parse_primary(bg_cexpr_ctx *ctx, bg_cval *out) {
   const bg_cexpr_tok *tok = &ctx->tok;
   bg_parser *p = ctx->p;
@@ -3487,14 +3817,46 @@ static bool bg_cexpr_parse_primary(bg_cexpr_ctx *ctx, bg_cval *out) {
       }
       {
         bg_cval v;
-        if (!bg_cexpr_find_enum_constant(p, tok->text, tok->len, &v)) {
+        if (bg_cexpr_find_enum_constant(p, tok->text, tok->len, &v)) {
+          *out = v;
+          return bg_cexpr_lex(ctx);
+        }
+        const size_t use_pos = ctx->anchored ? ctx->use_pos : tok->start;
+        const char *body = NULL;
+        size_t body_len = 0;
+        if (!bg_macro_lookup(p, use_pos, tok->text, tok->len, &body,
+                             &body_len)) {
           return bg_cexpr_fail(ctx, tok->start, tok->end,
                                ANL_DIAG_TYPE_INVALID,
                                "unknown enum constant '%.*s' in constant "
                                "expression",
                                (int)tok->len, tok->text);
         }
-        *out = v;
+        if (body_len == 0u) {
+          return bg_cexpr_fail(ctx, tok->start, tok->end,
+                               ANL_DIAG_TYPE_INVALID,
+                               "macro '%.*s' has no value in constant "
+                               "expression",
+                               (int)tok->len, tok->text);
+        }
+        if (ctx->macro_depth >= BG_CEXPR_MACRO_MAX_DEPTH) {
+          return bg_cexpr_fail(ctx, tok->start, tok->end,
+                               ANL_DIAG_TYPE_INVALID,
+                               "macro expansion depth exceeds limit of %u in "
+                               "%s",
+                               (unsigned)BG_CEXPR_MACRO_MAX_DEPTH,
+                               ctx->context);
+        }
+        const size_t anchor_start =
+            ctx->anchored ? ctx->anchor_start : tok->start;
+        const size_t anchor_end = ctx->anchored ? ctx->anchor_end : tok->end;
+        bg_cval macro_value;
+        if (!bg_cexpr_eval_macro(p, ctx->context, use_pos, anchor_start,
+                                 anchor_end, body, body_len,
+                                 ctx->macro_depth + 1u, &macro_value)) {
+          return false;
+        }
+        *out = macro_value;
         return bg_cexpr_lex(ctx);
       }
     case CE_TOK_NUMBER:
@@ -3722,6 +4084,8 @@ static bool bg_parse_const_expr(bg_parser *p, const char *context,
   memset(&ctx, 0, sizeof ctx);
   ctx.p = p;
   ctx.context = context;
+  ctx.src = p->src;
+  ctx.len = p->len;
   ctx.expr_start = start;
   ctx.pos = start;
   if (!bg_cexpr_lex(&ctx)) {
