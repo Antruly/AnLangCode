@@ -11,6 +11,44 @@ conventional commit subjects.
 
 ### Added
 
+- Support `_Static_assert`/`static_assert` declarations inside struct/union
+  member lists in offline bindgen (`src/ffi/bindgen.c`,
+  `include/anlangc/bindgen.h`, `tests/bindgen_smoke.py`, `docs/C_FFI.md`,
+  `docs/ANLBIND_FORMAT.md`, `make bindgen-test` / `BINDGEN_OK`). Struct/union
+  member-declaration positions (including anonymous struct/union member
+  bodies and nested aggregates) now accept `_Static_assert ( condition ) ;`,
+  `_Static_assert ( condition , "message" ) ;` and C23
+  `static_assert(...)`; conditions reuse the same bounded integer
+  constant-expression evaluator, message rules, anchoring and diagnostics as
+  file-scope assertions (including the stable `E_TYPE_INVALID` `static
+  assertion failed in bindgen constant expression[: <message>]` failure
+  with no output). Member assertions emit no field and do not affect layout,
+  offsets or `layout-check` output, so a struct with passing assertions
+  produces byte-identical output to the same struct without them; they may
+  appear before/between/after fields, multiple times, and inside anonymous
+  struct/union members without disturbing flattened layout. Evaluation occurs
+  at the declaration position: previously declared types/tags/typedefs/enums
+  and active macros are visible, while the containing aggregate is still
+  incomplete, so `sizeof`/`_Alignof` of the not-yet-complete containing
+  struct/union fails with the existing incomplete-type diagnostics instead of
+  being deferred. Assertions in inactive conditional branches (`#if 0`) are
+  still skipped by preprocessing. Enum-body, function-parameter-list,
+  array-length and other non-file-scope/non-member-list positions remain
+  rejected (message updated to `static assertions are only supported at file
+  scope or inside struct/union member lists in bindgen`; array lengths keep
+  the existing constant-expression diagnostic). `tests/bindgen_smoke.py`
+  converts the former struct/union/C23-member negatives into positive
+  coverage and adds member-list positives (before/between/after fields,
+  multiple assertions, anonymous/nested aggregate flattened layout,
+  `sizeof`/`_Alignof`/macro/cast/enum conditions, `#if 0` skipping,
+  byte-identical layout output, real clang-compiled library with member
+  assertions and dynamic/static two-backend parity) and negatives (failing
+  member conditions/`sizeof` mismatch/division by zero/shift UB/unknown
+  identifier/malformed syntax/non-string message/anchored span/no output,
+  self-referential incomplete `sizeof`/`_Alignof`, enum-body,
+  parameter-list and array-length positions); docs, skills, backlog,
+  header comments and docs-drift assertions are synchronized.
+
 - Support C11 anonymous `struct`/`union` members in offline bindgen
   (`src/ffi/bindgen.c`, `src/ffi/ffi.c`, `src/backend/llvm.c`,
   `src/eval/eval.c`, `include/anlangc/ffi.h`, `include/anlangc/bindgen.h`,
@@ -159,10 +197,13 @@ conventional commit subjects.
   bindgen constant expression` (with a non-empty message appended as `: msg`,
   raw contents kept, non-printable bytes replaced by `?`, truncated to 64
   bytes) anchored at the `_Static_assert`/`static_assert` keyword span and no
-  output is written; non-zero conditions pass. `_Static_assert`/`static_assert`
-  inside struct/union/enum bodies or parameter lists is rejected as
-  `E_UNSUPPORTED` (`static assertions are only supported at file scope in
-  bindgen`). Tests cover positives (messages/adjacent concatenation/escapes,
+  output is written; non-zero conditions pass. At that slice
+  `_Static_assert`/`static_assert` inside struct/union/enum bodies or
+  parameter lists was rejected as `E_UNSUPPORTED` (`static assertions are
+  only supported at file scope in bindgen`); struct/union member lists are
+  now accepted by the member-list entry above, while enum bodies and
+  parameter lists remain rejected with the updated message. Tests cover
+  positives (messages/adjacent concatenation/escapes,
   `sizeof` with layout, macros, casts, enum constants, multiple assertions,
   `#ifdef`/`#if 1` active branches, `#if 0` skipped false assertions/missing
   includes, C23 spelling, real clang-compiled library dynamic/static two-backend

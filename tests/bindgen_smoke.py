@@ -39,10 +39,11 @@ expressions (nested/recursive expansion with bounded depth, quoted includes,
 redefinition/undef/ordering rules and malformed/body/type-name
 rejections), function-like macro defined-ness visible to conditionals and
 `#undef` (never expanded/evaluated; clear function-like rejection in constant
-expressions), file-scope `_Static_assert`/C23 `static_assert` evaluation
-(constant-expression checks, sizeof/layout, macros, casts, enum constants,
-conditional gating, real clang library dynamic/static parity, byte-stable
-no-assertion output and stable malformed/failed/non-file-scope rejections),
+expressions), file-scope and struct/union member-list `_Static_assert`/C23 `static_assert`
+evaluation (constant-expression checks, sizeof/layout, macros, casts, enum
+constants, conditional gating, real clang library dynamic/static parity,
+byte-stable no-assertion output and stable malformed/failed/invalid-position
+rejections),
 and explicit
 rejections for
 unsupported aggregate, callback boundary, flexible/zero/unspecified arrays,
@@ -5785,6 +5786,131 @@ def expect_static_asserts():
              extra=pb.stdout.decode() + "\n---\n" + pc.stdout.decode())
     CHECK_COUNT += 1
 
+    # Struct/union member-list _Static_assert / C23 static_assert: evaluated
+    # at the declaration position with the same bounded constant-expression
+    # evaluator, emit no field and leave layout output unchanged, including
+    # inside anonymous aggregate members and inactive conditional branches.
+    mem_header = TMP / "static_assert_member.h"
+    mem_header.write_text(
+        "#include <stdint.h>\n"
+        "#define MEM_K 4\n"
+        "struct mem_pre { char c; };\n"
+        "enum mem_e { mem_a = 2 };\n"
+        "struct mem_s {\n"
+        "  int32_t a;\n"
+        "  _Static_assert(1, \"ok\");\n"
+        "  _Static_assert(sizeof(int) == 4, \"int\");\n"
+        "  _Static_assert(_Alignof(struct mem_pre) == 1, \"align pre\");\n"
+        "  _Static_assert(MEM_K == 4 && (unsigned char)300 == 44, \"macro cast\");\n"
+        "  _Static_assert(mem_a == 2, \"enum\");\n"
+        "  static_assert(1, \"c23 member\");\n"
+        "  int32_t b;\n"
+        "  _Static_assert(sizeof(struct mem_pre) == 1, \"pre struct\");\n"
+        "#if 0\n"
+        "  _Static_assert(0, \"inactive member\");\n"
+        "#endif\n"
+        "};\n"
+        "union mem_u {\n"
+        "  _Static_assert(1);\n"
+        "  int32_t i;\n"
+        "  _Static_assert(sizeof(int32_t) == 4);\n"
+        "  char c;\n"
+        "  static_assert(1);\n"
+        "};\n"
+        "struct mem_anon {\n"
+        "  int32_t head;\n"
+        "  struct {\n"
+        "    _Static_assert(1, \"anon struct\");\n"
+        "    int16_t lo;\n"
+        "    _Static_assert(sizeof(int16_t) == 2);\n"
+        "    int16_t hi;\n"
+        "  };\n"
+        "  union {\n"
+        "    _Static_assert(1, \"anon union\");\n"
+        "    int32_t whole;\n"
+        "    struct {\n"
+        "      _Static_assert(1, \"nested anon\");\n"
+        "      int16_t l;\n"
+        "      int16_t r;\n"
+        "    };\n"
+        "  };\n"
+        "  int32_t tail;\n"
+        "};\n"
+        "int32_t mem_probe(struct mem_s *s, union mem_u u, struct mem_anon an);\n")
+    pm = bindgen(mem_header, None, link_name=None, binding_id="example.mem")
+    if pm.returncode != 0:
+        fail("bindgen static_assert member positive", pm)
+    mem_text = pm.stdout.decode()
+    for needle in (
+            "(type struct mem_s\n      (field a c-int32)\n"
+            "      (field b c-int32)\n"
+            "      (layout-check (size 8) (align 4) (offset a 0) "
+            "(offset b 4)))",
+            "(type union mem_u\n      (field i c-int32)\n"
+            "      (field c c-char)\n"
+            "      (layout-check (size 4) (align 4) (offset i 0) "
+            "(offset c 0)))",
+            "(offset head 0) (offset lo 4) (offset hi 6) "
+            "(offset whole 8) (offset l 8) (offset r 10) "
+            "(offset tail 12)", "(size 16) (align 4)",
+            "(fn mem_probe\n"):
+        if needle not in mem_text:
+            fail(f"bindgen static_assert member output missing {needle!r}",
+                 extra=mem_text)
+    if "_Static_assert" in mem_text or "static_assert" in mem_text:
+        fail("member static assertion leaked into .anlbind output",
+             extra=mem_text)
+    CHECK_COUNT += 1
+
+    # Member assertions emit nothing: struct/union/anon layout output is
+    # byte-identical with and without assertions.
+    mem_plain_h = TMP / "static_assert_member_plain.h"
+    mem_plain_h.write_text(
+        "#include <stdint.h>\n"
+        "struct mem_stable { int32_t a; int16_t b; };\n"
+        "union mem_ustable { int32_t x; char c; };\n"
+        "struct mem_nest { int32_t h; struct { int16_t lo; int16_t hi; }; "
+        "int32_t t; };\n"
+        "int mem_stable_fn(struct mem_stable *s, union mem_ustable u, "
+        "struct mem_nest n);\n")
+    mem_checked_h = TMP / "static_assert_member_checked.h"
+    mem_checked_h.write_text(
+        "#include <stdint.h>\n"
+        "struct mem_stable {\n"
+        "  _Static_assert(1);\n"
+        "  int32_t a;\n"
+        "  static_assert(sizeof(int32_t) == 4);\n"
+        "  int16_t b;\n"
+        "  _Static_assert(_Alignof(int32_t) == 4);\n"
+        "};\n"
+        "union mem_ustable {\n"
+        "  _Static_assert(1, \"before\");\n"
+        "  int32_t x;\n"
+        "  _Static_assert(1, \"between\");\n"
+        "  char c;\n"
+        "};\n"
+        "struct mem_nest {\n"
+        "  int32_t h;\n"
+        "  struct {\n"
+        "    _Static_assert(sizeof(int16_t) == 2);\n"
+        "    int16_t lo;\n"
+        "    int16_t hi;\n"
+        "  };\n"
+        "  _Static_assert(1, \"after anon\");\n"
+        "  int32_t t;\n"
+        "};\n"
+        "int mem_stable_fn(struct mem_stable *s, union mem_ustable u, "
+        "struct mem_nest n);\n")
+    pmp = bindgen(mem_plain_h, None, link_name=None, binding_id="example.mem")
+    pmc = bindgen(mem_checked_h, None, link_name=None, binding_id="example.mem")
+    if pmp.returncode != 0 or pmc.returncode != 0:
+        fail("bindgen static_assert member byte stability positive",
+             pmp if pmp.returncode else pmc)
+    if pmp.stdout != pmc.stdout:
+        fail("member static_assert changed .anlbind output",
+             extra=pmp.stdout.decode() + "\n---\n" + pmc.stdout.decode())
+    CHECK_COUNT += 1
+
     # Real clang-compiled C library whose header contains _Static_assert /
     # static_assert checks; dynamic/static two-backend parity.
     sadir = TMP / "sa_lib"
@@ -5795,8 +5921,11 @@ def expect_static_asserts():
 #include <stdint.h>
 #define SALIB_SCALE 3
 struct salib_item {
+  _Static_assert(sizeof(int32_t) == 4, "member int32");
   int32_t id;
+  _Static_assert(1, "member ok");
   uint16_t flags;
+  static_assert(sizeof(char) == 1, "member c23");
   char tag;
 };
 enum salib_mode { salib_mode_off = 0, salib_mode_on = 2 };
@@ -5924,6 +6053,31 @@ int32_t salib_item_sum(const struct salib_item *item) {
         fail("bindgen static_assert anchored failure wrote output")
     NEG_COUNT += 1
 
+    # Failed assertions inside struct/union bodies are anchored at the
+    # keyword span and write no output.
+    manchor_h = TMP / "static_assert_member_anchor.h"
+    manchor_h.write_text(
+        "struct manchor_s {\n"
+        "  int a;\n"
+        "  _Static_assert(0, \"member anchored\");\n"
+        "  int b;\n"
+        "};\n"
+        "int manchor_fn(void);\n")
+    manchor_out = TMP / "static_assert_member_anchor.anlbind"
+    pmanch = bindgen(manchor_h, manchor_out)
+    if pmanch.returncode != 1:
+        fail("bindgen member static_assert anchored failure: expected exit 1",
+             pmanch)
+    merr = pmanch.stderr.decode("utf-8", "replace")
+    if ("E_TYPE_INVALID" not in merr or "at 3:3:" not in merr or
+            "static assertion failed in bindgen constant expression: "
+            "member anchored" not in merr):
+        fail("bindgen member static_assert anchored failure diagnostic",
+             pmanch)
+    if manchor_out.exists():
+        fail("bindgen member static_assert anchored failure wrote output")
+    NEG_COUNT += 1
+
     # Deterministic 64-byte truncation of a long failure message.
     long_msg = "m" * 80
     long_h = TMP / "static_assert_long_msg.h"
@@ -5999,25 +6153,71 @@ int32_t salib_item_sum(const struct salib_item *item) {
         ("assert_bad_escape_message",
          "_Static_assert(1, \"bad\\q\");\nint f(void);", "FORMAT",
          "invalid escape in static assertion message string literal"),
-        ("assert_struct_body",
-         "struct s { _Static_assert(1, \"x\"); int x; };\nint f(void);",
+        ("assert_struct_body_false",
+         "struct s { int a; _Static_assert(0, \"member fail\"); "
+         "int b; };\nint f(void);",
+         "E_TYPE_INVALID",
+         "static assertion failed in bindgen constant expression: "
+         "member fail"),
+        ("assert_union_body_false",
+         "union u { int a; static_assert(0); int b; };\nint f(void);",
+         "E_TYPE_INVALID",
+         "static assertion failed in bindgen constant expression"),
+        ("assert_struct_body_sizeof_mismatch",
+         "struct s { int a; _Static_assert(sizeof(long) == 4); "
+         "int b; };\nint f(void);",
+         "E_TYPE_INVALID",
+         "static assertion failed in bindgen constant expression"),
+        ("assert_struct_body_self_sizeof",
+         "struct s { int a; _Static_assert(sizeof(struct s) == 8); "
+         "int b; };\nint f(void);",
          "E_UNSUPPORTED",
-         "static assertions are only supported at file scope in bindgen"),
-        ("assert_union_body",
-         "union u { _Static_assert(1); int x; };\nint f(void);",
+         "incomplete struct 's' cannot be used with sizeof in bindgen"),
+        ("assert_struct_body_self_alignof",
+         "struct s { int a; _Static_assert(_Alignof(struct s) == 4); "
+         "int b; };\nint f(void);",
          "E_UNSUPPORTED",
-         "static assertions are only supported at file scope in bindgen"),
+         "incomplete struct 's' cannot be used with _Alignof in bindgen"),
+        ("assert_struct_body_div_zero",
+         "struct s { int a; _Static_assert(1 / 0); int b; };\nint f(void);",
+         "E_TYPE_INVALID", "division by zero in constant expression"),
+        ("assert_struct_body_shift_ub",
+         "struct s { int a; _Static_assert(1 << 64); int b; };\n"
+         "int f(void);",
+         "E_TYPE_INVALID",
+         "shift count is out of range in constant expression"),
+        ("assert_struct_body_unknown_id",
+         "struct s { int a; _Static_assert(unknown_member_name); "
+         "int b; };\nint f(void);",
+         "E_TYPE_INVALID",
+         "unknown enum constant 'unknown_member_name' in constant "
+         "expression"),
+        ("assert_member_missing_lparen",
+         "struct s { int a; _Static_assert 1; int b; };\nint f(void);",
+         "FORMAT", "expected '(' after static assertion"),
+        ("assert_member_missing_rparen",
+         "struct s { int a; _Static_assert(1; int b; };\nint f(void);",
+         "FORMAT",
+         "expected ')' or ',' after static assertion condition"),
+        ("assert_member_missing_semicolon",
+         "struct s { int a; _Static_assert(1) int b; };\nint f(void);",
+         "FORMAT", "expected ';' after static assertion"),
+        ("assert_member_nonstring_message",
+         "struct s { int a; _Static_assert(1, 5); int b; };\nint f(void);",
+         "FORMAT", "expected string literal message in static assertion"),
         ("assert_param_list", "int f(_Static_assert(1));\nint g(void);",
          "E_UNSUPPORTED",
-         "static assertions are only supported at file scope in bindgen"),
+         "static assertions are only supported at file scope or inside "
+         "struct/union member lists in bindgen"),
         ("assert_enum_body",
          "enum e { _Static_assert(1), a };\nint f(void);",
          "E_UNSUPPORTED",
-         "static assertions are only supported at file scope in bindgen"),
-        ("assert_c23_struct_body",
-         "struct s { static_assert(1); int x; };\nint f(void);",
-         "E_UNSUPPORTED",
-         "static assertions are only supported at file scope in bindgen"),
+         "static assertions are only supported at file scope or inside "
+         "struct/union member lists in bindgen"),
+        ("assert_array_length",
+         "int a[_Static_assert(1)];\nint f(void);",
+         "E_TYPE_INVALID",
+         "unknown enum constant '_Static_assert' in constant expression"),
     ]
     for name, header_text, code, needle in cases:
         header = TMP / f"neg_{name}.h"

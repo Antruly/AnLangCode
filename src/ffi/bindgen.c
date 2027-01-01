@@ -2202,6 +2202,7 @@ static const char *bg_kind_name(bg_named_kind kind) {
 }
 
 static bool bg_parse_aggregate_body(bg_parser *p, bg_named *entry);
+static bool bg_parse_static_assert(bg_parser *p);
 static bool bg_parse_enum_body(bg_parser *p, bg_named *entry,
                                bg_type underlying);
 static bool bg_parse_enum_underlying(bg_parser *p, bg_type *underlying,
@@ -2750,8 +2751,8 @@ static bool bg_parse_type_spec_impl(bg_parser *p, bg_type *out,
     }
     if (bg_is_static_assert_tok(t)) {
       return bg_fail(p, t->start, t->end, ANL_DIAG_UNSUPPORTED,
-                     "static assertions are only supported at file scope in "
-                     "bindgen");
+                     "static assertions are only supported at file scope or "
+                     "inside struct/union member lists in bindgen");
     }
     if (bg_tok_is(t, "const")) {
       qual_const = true;
@@ -3567,6 +3568,12 @@ static bool bg_parse_aggregate_body(bg_parser *p, bg_named *entry) {
     }
     if (bg_is_punct(&p->tok, ';')) {
       bg_advance(p);
+      continue;
+    }
+    if (bg_is_static_assert_tok(&p->tok)) {
+      if (!bg_parse_static_assert(p)) {
+        return false;
+      }
       continue;
     }
     const size_t member_start = p->tok.start;
@@ -6245,8 +6252,8 @@ static bool bg_parse_enum_body(bg_parser *p, bg_named *entry,
     }
     if (bg_is_static_assert_tok(&p->tok)) {
       return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
-                     "static assertions are only supported at file scope in "
-                     "bindgen");
+                     "static assertions are only supported at file scope or "
+                     "inside struct/union member lists in bindgen");
     }
     if (p->tok.kind != BG_TOK_IDENT) {
       return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,

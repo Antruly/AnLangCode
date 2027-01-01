@@ -93,7 +93,8 @@ typedef struct anl_bindgen_options {
  * bindgen constant expressions`). `sizeof(TYPE)` is evaluated only in
  * enum/array constant expressions on the baseline x86-64 SysV target (not in
  * conditionals). `_Alignof(TYPE)` is evaluated in the same enum/array/macro-
- * body and file-scope `_Static_assert`/`static_assert` constant expressions
+ * body and file-scope or struct/union member-list
+ * `_Static_assert`/`static_assert` constant expressions
  * on the baseline target only: it accepts scalar keywords/aliases/typedefs,
  * complete named struct/union/enum tags or typedefs, arbitrary-depth
  * pointers, and fixed/multidimensional arrays and yields an unsigned 64-bit
@@ -112,23 +113,33 @@ typedef struct anl_bindgen_options {
  * `casts are not supported in bindgen constant expressions`, and
  * non-integer/pointer/aggregate/array/void/function targets, incomplete or
  * unknown enum types, and non-baseline targets are rejected with diagnostics.
- * File-scope `_Static_assert(...)` and C23 `static_assert(...)` declarations
- * are accepted and emit nothing into `.anlbind`: the condition is evaluated
- * with the same bounded integer constant-expression evaluator used for enum
- * values and array lengths at the declaration's source position (so `sizeof`,
- * `_Alignof`, integer casts, active object-like integer macros and previously declared
+ * File-scope `_Static_assert(...)` and C23 `static_assert(...)` declarations,
+ * and declarations of either spelling inside struct/union member lists
+ * (including anonymous struct/union member bodies), are accepted and emit
+ * nothing into `.anlbind`: the condition is evaluated with the same bounded
+ * integer constant-expression evaluator used for enum values and array
+ * lengths at the declaration's source position (so `sizeof`, `_Alignof`,
+ * integer casts, active object-like integer macros and previously declared
  * enum constants are visible, while forward/unknown references and UB are
- * stable diagnostics; conditions inside `#if 0` are skipped). The optional
- * message must be one or more adjacent plain `"..."` string literals (escapes
- * are validated but not decoded; other message tokens are `FORMAT` errors). A
+ * stable diagnostics; conditions inside `#if 0` are skipped). Member-list
+ * assertions may appear before/between/after fields and multiple times, are
+ * evaluated while the containing aggregate is still incomplete (so `sizeof`
+ * or `_Alignof` of the not-yet-complete containing struct/union fails with
+ * the existing incomplete-type diagnostics), and produce no field and no
+ * effect on layout, offsets or `layout-check` output. The optional message
+ * must be one or more adjacent plain `"..."` string literals (escapes are
+ * validated but not decoded; other message tokens are `FORMAT` errors). A
  * zero condition is `E_TYPE_INVALID` (`static assertion failed in bindgen
  * constant expression`, with the optional message's raw contents sanitized
  * to printable ASCII and truncated to 64 bytes when present) anchored at the
  * `_Static_assert`/`static_assert` keyword span; non-zero conditions emit
- * nothing. `_Static_assert`/`static_assert` in struct/union/enum bodies or
- * parameter lists is rejected as `E_UNSUPPORTED` (`static assertions are only
- * supported at file scope in bindgen`). General macro expansion and system
- * headers remain unsupported.
+ * nothing. `_Static_assert`/`static_assert` in enum bodies, parameter lists
+ * or other non-file-scope/member-list positions is rejected as
+ * `E_UNSUPPORTED` (`static assertions are only supported at file scope or
+ * inside struct/union member lists in bindgen`); in array-length/expression
+ * contexts the keyword remains an unknown identifier rejected by the existing
+ * constant-expression diagnostics. General macro expansion and system headers
+ * remain unsupported.
  */
 anl_status anl_bindgen_header(anl_arena *arena, const char *source,
                               size_t length,
