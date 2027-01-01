@@ -11,6 +11,29 @@ conventional commit subjects.
 
 ### Added
 
+- Support `#error` and `#warning` directives in bindgen preprocessing
+  (`src/ffi/bindgen.c`, `include/anlangc/bindgen.h`, `tests/bindgen_smoke.py`,
+  `docs/C_FFI.md`, `docs/ANLBIND_FORMAT.md`, `make bindgen-test` /
+  `BINDGEN_OK`). An active `#error` now rejects the header with a stable
+  `E_UNSUPPORTED` (`[FFI]`) diagnostic and writes no output: the message is
+  `#error directive in bindgen: <text>` with the remainder after the
+  directive word trimmed of leading/trailing whitespace and block/line
+  comments removed, or `#error directive in bindgen` when empty; the
+  diagnostic anchors to the directive position (included-file messages carry
+  `file:line:col:` anchored to the top-level include line) and fails fast
+  without parsing later declarations. `#error` in inactive conditional
+  branches (including inactive includes) is skipped silently. `#warning` is
+  accepted and skipped with no diagnostic or failure in both active and
+  inactive branches, and leaves generated output byte-identical. Directive
+  words are matched fully (`#errors` etc. remain skipped unknown
+  directives), and whitespace/line continuations behave like other
+  directives. `tests/bindgen_smoke.py` adds positive coverage (warnings,
+  inactive/nested/include-guarded errors, `#warning` byte stability,
+  `#errors`) and negative coverage (top-level/empty/comment-only/comment
+  stripping/continuation/active `#if`/`#elif`/nested/included quoted and
+  angle files/macro-gated errors with anchors, fail-fast and no output);
+  docs, skills, header comments and docs-drift assertions are synchronized.
+
 - Support C11 `_Alignof(TYPE)` in bindgen constant expressions
   (`src/ffi/bindgen.c`, `include/anlangc/bindgen.h`, `tests/bindgen_smoke.py`,
   `docs/C_FFI.md`, `docs/ANLBIND_FORMAT.md`, `make bindgen-test` /

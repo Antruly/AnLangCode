@@ -3961,6 +3961,301 @@ def expect_conditionals():
     CHECK_COUNT += 1
 
 
+def expect_error_warning_directives():
+    global CHECK_COUNT, NEG_COUNT
+    # Active and inactive #warning directives are accepted with no diagnostic
+    # and no effect on declarations; whitespace, empty message, comments and
+    # line continuations are all accepted.
+    warn_h = TMP / "warn_ok.h"
+    warn_h.write_text(
+        "#warning plain warning\n"
+        "#  warning spaced /* block */ // line\n"
+        "#warning\n"
+        "#warning multi \\\n"
+        "  line warning\n"
+        "#if 1\n"
+        "#warning active branch\n"
+        "int warn_active(void);\n"
+        "#else\n"
+        "#warning inactive else branch\n"
+        "int warn_bad_else(void);\n"
+        "#endif\n"
+        "#if 0\n"
+        "#warning inactive branch\n"
+        "int warn_bad_dead(void);\n"
+        "#endif\n"
+        "#warningfoo unknown directive remains skipped\n"
+        "#errors unknown directive remains skipped\n"
+        "int warn_tail(void);\n")
+    pw = bindgen(warn_h, None, binding_id="example.warnok")
+    if pw.returncode != 0 or pw.stderr:
+        fail("bindgen #warning positive had diagnostic or error", pw)
+    wtext = pw.stdout.decode()
+    wfns = re.findall(r"^    \(fn ([a-z0-9_]+)\n", wtext, re.M)
+    if wfns != ["warn_active", "warn_tail"]:
+        fail(f"unexpected #warning function set: {wfns!r}", extra=wtext)
+    CHECK_COUNT += 1
+
+    # #warning mixed with real declarations is byte-identical to the same
+    # header without warnings.
+    clean_h = TMP / "warn_clean.h"
+    clean_h.write_text(
+        "#include <stdint.h>\n"
+        "int32_t warn_a(int32_t x);\n"
+        "int32_t warn_b(int32_t y);\n")
+    warned_h = TMP / "warn_mixed.h"
+    warned_h.write_text(
+        "#warning top\n"
+        "#include <stdint.h>\n"
+        "#if 1\n"
+        "#warning mid\n"
+        "int32_t warn_a(int32_t x);\n"
+        "#endif\n"
+        "#warning tail\n"
+        "int32_t warn_b(int32_t y);\n"
+        "#warning end\n")
+    clean_b = TMP / "warn_clean.anlbind"
+    warned_b = TMP / "warn_mixed.anlbind"
+    pc = bindgen(clean_h, clean_b, binding_id="example.warnstable")
+    if pc.returncode != 0:
+        fail("bindgen #warning stability clean", pc)
+    pwm = bindgen(warned_h, warned_b, binding_id="example.warnstable")
+    if pwm.returncode != 0 or pwm.stderr:
+        fail("bindgen #warning stability warned", pwm)
+    if clean_b.read_bytes() != warned_b.read_bytes():
+        fail("bindgen #warning changed output bytes",
+             extra=warned_b.read_text())
+    CHECK_COUNT += 1
+
+    # Inactive #error is skipped in #if 0, nested conditionals, #else of a
+    # taken branch and include-guard style dead branches.
+    dead_h = TMP / "error_dead.h"
+    dead_h.write_text(
+        "#ifndef ERROR_DEAD_H\n"
+        "#define ERROR_DEAD_H\n"
+        "#if 0\n"
+        "#error dead top-level branch\n"
+        "#if 1\n"
+        "#error dead nested branch\n"
+        "#endif\n"
+        "#else\n"
+        "int dead_else_ok(void);\n"
+        "#endif\n"
+        "#if 1\n"
+        "int taken_first(void);\n"
+        "#elif 1\n"
+        "#error skipped elif branch\n"
+        "#else\n"
+        "#error skipped else branch\n"
+        "#endif\n"
+        "#ifdef MISSING_GUARD_FEATURE\n"
+        "#error unsupported configuration\n"
+        "#endif\n"
+        "#endif\n")
+    pd = bindgen(dead_h, None, binding_id="example.errdead")
+    if pd.returncode != 0 or pd.stderr:
+        fail("bindgen inactive #error positive", pd)
+    dfns = re.findall(r"^    \(fn ([a-z0-9_]+)\n", pd.stdout.decode(), re.M)
+    if dfns != ["dead_else_ok", "taken_first"]:
+        fail(f"unexpected inactive #error functions: {dfns!r}",
+             extra=pd.stdout.decode())
+    CHECK_COUNT += 1
+
+    # #error inside an included file is skipped when the include is in an
+    # inactive branch (quoted and angle-bracket), and when the error sits in an
+    # inactive branch of an actively included file.
+    ew_dir = TMP / "errwarn_inc"
+    ew_dir.mkdir()
+    (ew_dir / "dead_error.h").write_text("#error included dead error\n"
+                                         "int dead_inc_fn(void);\n")
+    (ew_dir / "angle_dead.h").write_text("#error angle dead error\n"
+                                         "int angle_dead_fn(void);\n")
+    (ew_dir / "guarded_error.h").write_text(
+        "#ifndef GUARDED_ERROR_H\n"
+        "#define GUARDED_ERROR_H\n"
+        "#if 0\n"
+        "#error guarded dead error\n"
+        "#endif\n"
+        "int guarded_ok(void);\n"
+        "#endif\n")
+    inc_main = ew_dir / "main.h"
+    inc_main.write_text(
+        "#if 0\n"
+        '#include "dead_error.h"\n'
+        "#include <angle_dead.h>\n"
+        "#endif\n"
+        '#include "guarded_error.h"\n'
+        "int main_ok(void);\n")
+    pi = bindgen(inc_main, None, binding_id="example.errinc",
+                 extra=["--include-dir", ew_dir])
+    if pi.returncode != 0 or pi.stderr:
+        fail("bindgen inactive included #error positive", pi)
+    ifns = re.findall(r"^    \(fn ([a-z0-9_]+)\n", pi.stdout.decode(), re.M)
+    if ifns != ["guarded_ok", "main_ok"]:
+        fail(f"unexpected inactive include #error functions: {ifns!r}",
+             extra=pi.stdout.decode())
+    CHECK_COUNT += 1
+
+    # Active #error fails with E_UNSUPPORTED, a stable message containing the
+    # trimmed/comment-stripped directive text, no output file, and fail-fast
+    # behavior (later invalid tokens are never parsed).
+    neg_cases = [
+        ("message", "#error unsupported API\nint f(void);\n",
+         ["E_UNSUPPORTED", "#error directive in bindgen: unsupported API"],
+         "at 1:1:"),
+        ("empty", "#error\nint f(void);\n",
+         ["E_UNSUPPORTED", "#error directive in bindgen"], "at 1:1:"),
+        ("comment-only", "#error /* nothing here */ // tail\nint f(void);\n",
+         ["E_UNSUPPORTED", "#error directive in bindgen"], "at 1:1:"),
+        ("strip-comments",
+         "#  error   keep me /* drop */ // drop too\nint f(void);\n",
+         ["#error directive in bindgen: keep me"], "at 1:1:"),
+        ("continuation",
+         "#error first \\\n"
+         "  second\nint f(void);\n",
+         ["#error directive in bindgen: first", "second"], "at 1:1:"),
+        ("active-if",
+         "#if 1\n"
+         "#error active branch\n"
+         "#endif\nint f(void);\n",
+         ["E_UNSUPPORTED", "#error directive in bindgen: active branch"],
+         "at 2:1:"),
+        ("active-elif",
+         "#if 0\n"
+         "int skipped(void);\n"
+         "#elif 1\n"
+         "#error taken elif\n"
+         "#else\n"
+         "int skipped_else(void);\n"
+         "#endif\n",
+         ["E_UNSUPPORTED", "#error directive in bindgen: taken elif"],
+         "at 4:1:"),
+        ("active-nested",
+         "#if 1\n"
+         "#if 1\n"
+         "#error nested active\n"
+         "#endif\n"
+         "#endif\n",
+         ["#error directive in bindgen: nested active"], "at 3:1:"),
+        ("fail-fast",
+         "#error stop now\n"
+         "int BadUppercase(void);\n"
+         "@@@\n",
+         ["#error directive in bindgen: stop now"], "at 1:1:"),
+        ("active-after-decl",
+         "int ok_fn(void);\n"
+         "#error later failure\n"
+         "int never_parsed(void);\n",
+         ["#error directive in bindgen: later failure"], "at 2:1:"),
+    ]
+    for name, content, needles, anchor in neg_cases:
+        h = TMP / f"errwarn_neg_{name}.h"
+        h.write_text(content)
+        out = TMP / f"errwarn_neg_{name}.anlbind"
+        if out.exists():
+            out.unlink()
+        p = bindgen(h, out)
+        if p.returncode != 1:
+            fail(f"bindgen active #error {name}: expected exit 1", p)
+        err = p.stderr.decode("utf-8", "replace")
+        if anchor not in err:
+            fail(f"bindgen active #error {name}: missing anchor {anchor!r}",
+                 extra=err)
+        for needle in needles:
+            if needle not in err:
+                fail(f"bindgen active #error {name}: missing {needle!r}",
+                     extra=err)
+        if name == "strip-comments" and ("drop" in err or "/*" in err):
+            fail("bindgen active #error retained stripped comment", extra=err)
+        if name == "comment-only" and "#error directive in bindgen:" in err:
+            fail("bindgen active #error empty text emitted colon suffix",
+                 extra=err)
+        if "BadUppercase" in err or "unexpected character" in err:
+            fail("bindgen active #error did not fail fast", extra=err)
+        if out.exists():
+            fail(f"bindgen active #error {name}: wrote output on rejection")
+        NEG_COUNT += 1
+
+    # Active #error inside an included quoted/angle file carries the
+    # file:line:col prefix and anchors to the top-level include line.
+    (ew_dir / "active_error.h").write_text(
+        "#if 0\n"
+        "int dead(void);\n"
+        "#endif\n"
+        "#error include rejected\n")
+    (ew_dir / "angle_error.h").write_text("#error angle rejected\n")
+    inc_quoted = ew_dir / "active_main.h"
+    inc_quoted.write_text(
+        "int before_ok(void);\n"
+        '#include "active_error.h"\n'
+        "int after_never(void);\n")
+    out_inc = TMP / "errwarn_inc_quoted.anlbind"
+    pq = bindgen(inc_quoted, out_inc)
+    if pq.returncode != 1:
+        fail("bindgen included active #error: expected exit 1", pq)
+    qerr = pq.stderr.decode("utf-8", "replace")
+    for needle in ("E_UNSUPPORTED",
+                   "active_error.h:4:1:",
+                   "#error directive in bindgen: include rejected"):
+        if needle not in qerr:
+            fail(f"included active #error missing {needle!r}", extra=qerr)
+    if out_inc.exists():
+        fail("included active #error wrote output on rejection")
+    NEG_COUNT += 1
+
+    inc_angle = ew_dir / "angle_main.h"
+    inc_angle.write_text(
+        "#if 1\n"
+        "#include <angle_error.h>\n"
+        "#endif\n")
+    out_angle = TMP / "errwarn_inc_angle.anlbind"
+    pa = bindgen(inc_angle, out_angle, extra=["--include-dir", ew_dir])
+    if pa.returncode != 1:
+        fail("bindgen angle included active #error: expected exit 1", pa)
+    aerr = pa.stderr.decode("utf-8", "replace")
+    for needle in ("E_UNSUPPORTED",
+                   "angle_error.h:1:1:",
+                   "#error directive in bindgen: angle rejected"):
+        if needle not in aerr:
+            fail(f"angle included active #error missing {needle!r}",
+                 extra=aerr)
+    if out_angle.exists():
+        fail("angle included active #error wrote output on rejection")
+    NEG_COUNT += 1
+
+    # Macro/include combinations: #error guarded by a macro definition is
+    # rejected once the branch becomes active, and #errors is not #error.
+    macro_err = TMP / "errwarn_macro_active.h"
+    macro_err.write_text(
+        "#define ENABLE_BAD_PATH 1\n"
+        "#ifdef ENABLE_BAD_PATH\n"
+        "#error macro enabled unsupported path\n"
+        "#endif\n")
+    pm = bindgen(macro_err, TMP / "errwarn_macro_active.anlbind")
+    if pm.returncode != 1:
+        fail("bindgen macro-gated active #error: expected exit 1", pm)
+    merr = pm.stderr.decode("utf-8", "replace")
+    if ("#error directive in bindgen: macro enabled unsupported path"
+            not in merr):
+        fail("bindgen macro-gated active #error diagnostic mismatch",
+             extra=merr)
+    NEG_COUNT += 1
+
+    prefix_h = TMP / "errwarn_prefix.h"
+    prefix_h.write_text(
+        "#errors mock_error_directive_identifier\n"
+        "#error_value_macro 3\n"
+        "int prefix_ok(void);\n")
+    pp = bindgen(prefix_h, None)
+    if pp.returncode != 0 or pp.stderr:
+        fail("bindgen #errors was mistaken for #error", pp)
+    pfns = re.findall(r"^    \(fn ([a-z0-9_]+)\n", pp.stdout.decode(), re.M)
+    if pfns != ["prefix_ok"]:
+        fail(f"unexpected #errors prefix functions: {pfns!r}",
+             extra=pp.stdout.decode())
+    CHECK_COUNT += 1
+
+
 def expect_function_like_macros():
     global CHECK_COUNT, NEG_COUNT
     fndir = TMP / "fn_macro_pos"
@@ -6994,6 +7289,7 @@ try:
     expect_alignof()
     expect_casts()
     expect_conditionals()
+    expect_error_warning_directives()
     expect_static_asserts()
     expect_variadic()
     expect_rejections()

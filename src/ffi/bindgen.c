@@ -1208,6 +1208,47 @@ static bool bg_handle_conditional(bg_parser *p, bg_include_state *st,
   return true;
 }
 
+/* Extracts the `#error` message from a logical directive line: skips leading
+ * whitespace/comments after the directive word, drops block and line
+ * comments, and trims trailing whitespace. Returns an arena copy (possibly
+ * empty) or NULL on allocation failure. */
+static char *bg_error_message_text(bg_parser *p, const char *logical,
+                                   size_t n, size_t after_word) {
+  size_t start = bg_skip_directive_ws(logical, n, after_word);
+  char *text = (char *)bg_alloc(p, n - start + 1u, 1u);
+  if (text == NULL) {
+    return NULL;
+  }
+  size_t out = 0;
+  size_t k = start;
+  while (k < n) {
+    if (logical[k] == '/' && k + 1u < n && logical[k + 1u] == '/') {
+      break;
+    }
+    if (logical[k] == '/' && k + 1u < n && logical[k + 1u] == '*') {
+      k += 2u;
+      while (k + 1u < n &&
+             !(logical[k] == '*' && logical[k + 1u] == '/')) {
+        k += 1u;
+      }
+      if (k + 1u < n) {
+        k += 2u;
+      } else {
+        k = n;
+      }
+      continue;
+    }
+    text[out++] = logical[k++];
+  }
+  while (out > 0u && (text[out - 1u] == ' ' || text[out - 1u] == '\t' ||
+                      text[out - 1u] == '\r' || text[out - 1u] == '\f' ||
+                      text[out - 1u] == '\v')) {
+    out -= 1u;
+  }
+  text[out] = '\0';
+  return text;
+}
+
 static bool bg_expand_file(bg_parser *p, bg_include_state *st,
                            const char *file_path, const char *data, size_t len,
                            bool top_level, size_t anchor, unsigned depth) {
@@ -1367,6 +1408,12 @@ static bool bg_expand_file(bg_parser *p, bg_include_state *st,
       const bool is_undef =
           pos - word_start == 5u &&
           memcmp(logical + word_start, "undef", 5u) == 0;
+      const bool is_error =
+          pos - word_start == 5u &&
+          memcmp(logical + word_start, "error", 5u) == 0;
+      const bool is_warning =
+          pos - word_start == 7u &&
+          memcmp(logical + word_start, "warning", 7u) == 0;
       const bool is_cond =
           bg_is_conditional_word(logical, word_start, pos);
       if (is_cond) {
@@ -1400,7 +1447,9 @@ static bool bg_expand_file(bg_parser *p, bg_include_state *st,
         line_prefix = dir_end > 0u && data[dir_end - 1u] == '\n';
         continue;
       }
-      if (!is_include && !is_define && !is_undef) {
+      /* `#warning` is accepted and ignored in active branches (bindgen has no
+       * warning channel); inactive branches already skipped all directives. */
+      if (is_warning) {
         bg_pos_advance(data, i, dir_end, &line, &col);
         i = dir_end;
         line_prefix = dir_end > 0u && data[dir_end - 1u] == '\n';
@@ -1408,6 +1457,28 @@ static bool bg_expand_file(bg_parser *p, bg_include_state *st,
       }
       const size_t diag_start = top_level ? i : anchor;
       const size_t diag_end = top_level ? dir_end : anchor;
+      /* Active `#error` rejects the header with a stable diagnostic carrying
+       * the trimmed, comment-stripped remainder after the directive word. */
+      if (is_error) {
+        char *text = bg_error_message_text(p, logical, n, after_word);
+        if (text == NULL) {
+          return false;
+        }
+        if (text[0] == '\0') {
+          return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
+                             diag_end, ANL_DIAG_UNSUPPORTED,
+                             "#error directive in bindgen");
+        }
+        return bg_pre_fail(p, top_level, file_path, line, col, diag_start,
+                           diag_end, ANL_DIAG_UNSUPPORTED,
+                           "#error directive in bindgen: %s", text);
+      }
+      if (!is_include && !is_define && !is_undef) {
+        bg_pos_advance(data, i, dir_end, &line, &col);
+        i = dir_end;
+        line_prefix = dir_end > 0u && data[dir_end - 1u] == '\n';
+        continue;
+      }
       if (is_define || is_undef) {
         if (!bg_copy_slice(p, st, data, copy_from, i, top_level, file_path,
                            copy_line, copy_col, anchor)) {

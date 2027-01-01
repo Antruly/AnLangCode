@@ -432,6 +432,9 @@ DOC_ASSERTIONS = [
             "variadic C functions require the baseline x86-64 SysV target",
             "(variadic true)",
             "variadic callbacks are not supported by bindgen",
+            "#error directive in bindgen",
+            "#warning",
+            "#errors",
         ],
         "paths": [
             "tests/win_native_smoke.py",
@@ -472,6 +475,9 @@ DOC_ASSERTIONS = [
              "variadic C functions require the baseline x86-64 SysV target"),
             ("src/ffi/bindgen.c", "(variadic true)"),
             ("include/anlangc/bindgen.h", "(variadic true)"),
+            ("src/ffi/bindgen.c", "#error directive in bindgen"),
+            ("include/anlangc/bindgen.h", "#error directive in bindgen"),
+            ("include/anlangc/bindgen.h", "#warning"),
         ],
     },
     {

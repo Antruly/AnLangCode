@@ -65,7 +65,17 @@ typedef struct anl_bindgen_options {
  * integer `#define NAME BODY` / `#undef NAME` macros; these resolve only
  * inside the bounded integer constant-expression evaluator for enum member
  * values, fixed array lengths and `#if`/`#elif` conditions, never as
- * declaration/type token substitution. Function-like `#define NAME(args)`
+ * declaration/type token substitution. `#error`/`#warning` directives are
+ * also recognized (full directive-word match, so `#errors` stays an unknown
+ * skipped directive): an active `#error` fails preprocessing with
+ * `E_UNSUPPORTED` (`#error directive in bindgen: <text>` where `<text>` is
+ * the remainder after the directive word with leading/trailing whitespace
+ * trimmed and block/line comments removed, or `#error directive in bindgen`
+ * when empty), anchored at the directive (included-file messages keep the
+ * `file:line:col:` prefix anchored to the top-level include line) and no
+ * output is written; `#error` in inactive branches is skipped silently;
+ * `#warning` is accepted and skipped with no diagnostic in both active and
+ * inactive branches. Function-like `#define NAME(args)`
  * macros are recorded only for defined-ness (`defined NAME`/`defined(NAME)`,
  * `#ifdef`/`#ifndef`/`#elifdef`/`#elifndef`, cleared by `#undef NAME`) and are
  * never expanded or evaluated; using one in a constant expression is rejected
