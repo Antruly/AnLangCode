@@ -56,14 +56,19 @@ typedef struct anl_bindgen_options {
  * named fields of anonymous aggregate types, flexible/zero/unspecified
  * arrays, pointer-to-array types, multidimensional array parameters, array
  * returns, arrays of function pointers, static or initialized definitions,
- * array or function-pointer globals, function definitions, and non-pointer or
- * base-position `restrict` qualifiers (including array-bracket `restrict`)
- * are rejected with diagnostics. `restrict` after a pointer declarator `*`
- * (in any order with `const`, including multi-level pointers, parameters,
- * fields, typedefs, globals, callbacks and `sizeof`/`_Alignof`/`alignof`
- * type names) is accepted and ignored as an aliasing hint: it does not
- * change types, ABI/layout or `.anlbind` output, and a header using pointer
- * `restrict` generates bytes identical to the same header without it. Quoted
+ * array or function-pointer globals, function definitions, non-pointer
+ * `restrict` qualifiers (including base-position `restrict` on non-pointer
+ * types), and array-bracket `restrict` outside function parameter declarators
+ * are rejected with diagnostics. `restrict`
+ * after a pointer declarator `*`, at the base position when the resolved base
+ * type is a pointer (e.g. a pointer typedef: `typedef int *ip; restrict ip
+ * p;`) in any order with `const`, and inside function-parameter array
+ * brackets (`void f(int a[restrict 4]);`, `a[restrict]`, `a[const
+ * restrict 4]`) is accepted and ignored as an aliasing hint: it does not
+ * change types, ABI/layout or `.anlbind` output, and a header using those
+ * `restrict` forms generates bytes identical to the same header without
+ * `restrict`. `restrict` on non-pointer bases and array-bracket `restrict` in
+ * fields/typedefs/globals/type names remain rejected. Quoted
  * local `#include "..."`
  * directives are resolved relative to the including header (when
  * `source_path` is provided), expanded once per canonical file identity, and
@@ -107,10 +112,12 @@ typedef struct anl_bindgen_options {
  * typedefs, arbitrary-depth pointers, and fixed/multidimensional arrays and
  * yield an unsigned 64-bit alignment value; expressions, `void`,
  * unknown/incomplete/opaque types, function types/function pointers/
- * pointer-to-array abstract declarators, non-pointer/base-position `restrict`
- * (`restrict qualifier is only allowed on pointer types in bindgen`),
- * non-positive or overflowing array lengths, and non-baseline targets are
- * rejected (pointer `restrict` is accepted and ignored), and every
+ * pointer-to-array abstract declarators, non-pointer `restrict`
+ * (`restrict qualifier is only allowed on pointer types in bindgen`; pointer
+ * `restrict`, including base-position `restrict` on a pointer typedef, is
+ * accepted and ignored), array-bracket `restrict` in type names, non-positive
+ * or overflowing array lengths, and non-baseline targets are rejected, and
+ * every
  * alignment diagnostic uses the source spelling (`_Alignof` or `alignof`).
  * Both spellings inside `#if`/`#elif` (including macro bodies expanded there)
  * are `E_UNSUPPORTED` (`_Alignof is not supported in bindgen constant

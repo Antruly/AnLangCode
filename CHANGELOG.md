@@ -11,6 +11,33 @@ conventional commit subjects.
 
 ### Added
 
+- Support base-position pointer `restrict` and parameter array-bracket
+  `restrict` in offline C header bindgen (`src/ffi/bindgen.c`,
+  `include/anlangc/bindgen.h`, `tests/bindgen_smoke.py`,
+  `tests/docs_drift_smoke.py`, `docs/C_FFI.md`, `docs/ANLBIND_FORMAT.md`,
+  `docs/AI_TOOLING.md`, `docs/LANGUAGE_COMPLETION.md`, `BACKLOG_AUDIT.md`,
+  `.claude/skills`, `make bindgen-test` / `BINDGEN_OK`). `restrict` at the
+  base position is now accepted when the resolved base type is a pointer
+  (pointer typedefs such as `typedef int *ip; restrict ip p;`, including
+  `const restrict ip`/`restrict const ip`, fields, parameters, typedefs,
+  globals, callbacks and `sizeof`/`_Alignof`/`alignof` type names) and
+  ignored; `restrict` inside array brackets is now accepted for function
+  parameter declarators only (`void f(int a[restrict 4]);`,
+  `int a[restrict]`, `int a[const restrict 4]`,
+  `const char *restrict argv[restrict]`), preserving parameter array decay
+  and the existing rejections for standalone `const` and `static`. Both
+  forms are aliasing hints only: output is byte-identical to the same header
+  without `restrict`, and real clang C99/C23 libraries using them are covered
+  by dynamic/static two-backend parity tests. Non-pointer `restrict`
+  (`restrict int`, `restrict struct S`, `restrict int *p`, function-pointer
+  typedefs) keeps `E_UNSUPPORTED` `restrict qualifier is only allowed on
+  pointer types in bindgen`; array-bracket `restrict` in fields, typedefs,
+  globals and `sizeof`/`_Alignof`/`alignof` type names keeps `E_UNSUPPORTED`
+  `array qualifier 'restrict' is not supported by bindgen`; pointer casts
+  such as `(int *restrict)1` and `(restrict ip)1` still fail as non-integer
+  casts; `volatile`/`_Atomic`/`_Complex`/`long double` rejections are
+  unchanged.
+
 - Support pointer `restrict` qualifiers in offline C header bindgen
   (`src/ffi/bindgen.c`, `include/anlangc/bindgen.h`, `tests/bindgen_smoke.py`,
   `tests/docs_drift_smoke.py`, `docs/C_FFI.md`, `docs/ANLBIND_FORMAT.md`,

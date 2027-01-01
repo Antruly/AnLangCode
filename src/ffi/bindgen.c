@@ -2659,6 +2659,59 @@ static bool bg_parse_array_dim(bg_parser *p, bg_decl_ctx ctx, size_t dim_index,
       return bg_fail(p, out->start, p->tok.end, ANL_DIAG_FORMAT,
                      "unterminated array declarator");
     }
+    const bool is_param =
+        ctx == BG_DECL_PARAM || ctx == BG_DECL_CALLBACK_PARAM;
+    bool array_restrict = false;
+    bool array_const = false;
+    size_t array_const_start = 0;
+    size_t array_const_end = 0;
+    for (;;) {
+      if (bg_tok_is(&p->tok, "static")) {
+        return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
+                       "array types with 'static' are not supported by "
+                       "bindgen");
+      }
+      if (bg_tok_is(&p->tok, "restrict")) {
+        if (!is_param) {
+          return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
+                         "array qualifier '%.*s' is not supported by bindgen",
+                         (int)p->tok.len, p->tok.text);
+        }
+        /* In a function parameter array declarator `restrict` qualifies the
+         * adjusted pointer parameter only: ignore it. */
+        array_restrict = true;
+        bg_advance(p);
+        continue;
+      }
+      if (bg_tok_is(&p->tok, "const")) {
+        if (!is_param) {
+          return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
+                         "array qualifier '%.*s' is not supported by bindgen",
+                         (int)p->tok.len, p->tok.text);
+        }
+        if (!array_const) {
+          array_const_start = p->tok.start;
+          array_const_end = p->tok.end;
+        }
+        array_const = true;
+        bg_advance(p);
+        continue;
+      }
+      if (bg_tok_is(&p->tok, "volatile")) {
+        return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
+                       "array qualifier '%.*s' is not supported by bindgen",
+                       (int)p->tok.len, p->tok.text);
+      }
+      break;
+    }
+    if (array_const && !array_restrict) {
+      /* Preserve the existing rejection for `const` alone in array
+       * brackets; only qualifier lists that include `restrict` are
+       * accepted for parameter declarators. */
+      return bg_fail(p, array_const_start, array_const_end,
+                     ANL_DIAG_UNSUPPORTED,
+                     "array qualifier 'const' is not supported by bindgen");
+    }
     if (bg_is_punct(&p->tok, ']')) {
       out->unspecified = true;
       out->end = p->tok.end;
@@ -2667,7 +2720,7 @@ static bool bg_parse_array_dim(bg_parser *p, bg_decl_ctx ctx, size_t dim_index,
         return bg_fail(p, out->start, out->end, ANL_DIAG_UNSUPPORTED,
                        "flexible array types are not supported by bindgen");
       }
-      if (ctx != BG_DECL_PARAM && ctx != BG_DECL_CALLBACK_PARAM) {
+      if (!is_param) {
         return bg_fail(p, out->start, out->end, ANL_DIAG_UNSUPPORTED,
                        "unspecified-length array types are not supported by "
                        "bindgen");
@@ -2678,16 +2731,6 @@ static bool bg_parse_array_dim(bg_parser *p, bg_decl_ctx ctx, size_t dim_index,
                        "not supported by bindgen");
       }
       return true;
-    }
-    if (bg_tok_is(&p->tok, "static")) {
-      return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
-                     "array types with 'static' are not supported by bindgen");
-    }
-    if (bg_tok_is(&p->tok, "const") || bg_tok_is(&p->tok, "restrict") ||
-        bg_tok_is(&p->tok, "volatile")) {
-      return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
-                     "array qualifier '%.*s' is not supported by bindgen",
-                     (int)p->tok.len, p->tok.text);
     }
     if (p->tok.kind == BG_TOK_EOF) {
       return bg_fail(p, out->start, p->tok.end, ANL_DIAG_FORMAT,
@@ -2733,6 +2776,9 @@ static bool bg_parse_type_spec_impl(bg_parser *p, bg_type *out,
                                     bool allow_anon_enum) {
   bool scalar_saw = false;
   bool qual_const = false;
+  bool qual_restrict = false;
+  size_t restrict_start = 0;
+  size_t restrict_end = 0;
   int sign = 0; /* 0 none, 1 signed, 2 unsigned */
   bool has_char = false;
   bool has_short = false;
@@ -2766,9 +2812,15 @@ static bool bg_parse_type_spec_impl(bg_parser *p, bg_type *out,
       continue;
     }
     if (bg_tok_is(t, "restrict")) {
-      return bg_fail(
-          p, t->start, t->end, ANL_DIAG_UNSUPPORTED,
-          "restrict qualifier is only allowed on pointer types in bindgen");
+      /* Valid only when the resolved base type is a pointer type (e.g. a
+       * typedef of a pointer). Validate after typedef resolution below. */
+      if (!qual_restrict) {
+        restrict_start = t->start;
+        restrict_end = t->end;
+      }
+      qual_restrict = true;
+      bg_advance(p);
+      continue;
     }
     if (bg_tok_is(t, "volatile")) {
       return bg_fail(p, t->start, t->end, ANL_DIAG_UNSUPPORTED,
@@ -2951,6 +3003,11 @@ static bool bg_parse_type_spec_impl(bg_parser *p, bg_type *out,
     }
     return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
                    "expected a C type");
+  }
+  if (qual_restrict && !(has_special && special.kind == BG_TYPE_PTR)) {
+    return bg_fail(p, restrict_start, restrict_end, ANL_DIAG_UNSUPPORTED,
+                   "restrict qualifier is only allowed on pointer types in "
+                   "bindgen");
   }
   if (has_special) {
     if (scalar_saw || alias != NULL ||
@@ -4655,6 +4712,9 @@ static bool bg_cexpr_parse_typeop(bg_cexpr_ctx *ctx, bg_cval *out,
   bool has_special = false;
   bg_type special;
   memset(&special, 0, sizeof special);
+  bool qual_restrict = false;
+  size_t restrict_start = 0;
+  size_t restrict_end = 0;
 
   for (;;) {
     const bg_cexpr_tok *t = &ctx->tok;
@@ -4674,9 +4734,15 @@ static bool bg_cexpr_parse_typeop(bg_cexpr_ctx *ctx, bg_cval *out,
       continue;
     }
     if (bg_cexpr_tok_is_name(t, "restrict")) {
-      return bg_cexpr_fail(
-          ctx, t->start, t->end, ANL_DIAG_UNSUPPORTED,
-          "restrict qualifier is only allowed on pointer types in bindgen");
+      if (!qual_restrict) {
+        restrict_start = t->start;
+        restrict_end = t->end;
+      }
+      qual_restrict = true;
+      if (!bg_cexpr_lex(ctx)) {
+        return false;
+      }
+      continue;
     }
     if (bg_cexpr_tok_is_name(t, "_Atomic")) {
       return bg_cexpr_fail(ctx, t->start, t->end, ANL_DIAG_UNSUPPORTED,
@@ -5013,6 +5079,11 @@ static bool bg_cexpr_parse_typeop(bg_cexpr_ctx *ctx, bg_cval *out,
                          ANL_DIAG_TYPE_INVALID,
                          "invalid C type specifier combination");
   }
+  if (qual_restrict && base.kind != BG_TYPE_PTR) {
+    return bg_cexpr_fail(
+        ctx, restrict_start, restrict_end, ANL_DIAG_UNSUPPORTED,
+        "restrict qualifier is only allowed on pointer types in bindgen");
+  }
 
   size_t base_size = 0;
   size_t base_align = 0;
@@ -5073,6 +5144,11 @@ static bool bg_cexpr_parse_typeop(bg_cexpr_ctx *ctx, bg_cval *out,
     if (ctx->tok.kind == CE_TOK_EOF) {
       return bg_cexpr_fail(ctx, open_bracket, ctx->tok.end, ANL_DIAG_FORMAT,
                            "unterminated %s array type in bindgen", op);
+    }
+    if (bg_cexpr_tok_is_name(&ctx->tok, "restrict")) {
+      return bg_cexpr_fail(
+          ctx, ctx->tok.start, ctx->tok.end, ANL_DIAG_UNSUPPORTED,
+          "array qualifier 'restrict' is not supported by bindgen");
     }
     if (ctx->depth >= BG_CEXPR_MAX_DEPTH) {
       return bg_cexpr_fail(
@@ -5161,6 +5237,9 @@ static bool bg_cexpr_parse_cast_type(bg_cexpr_ctx *ctx, size_t open_start,
   bool has_special = false;
   bg_type special;
   memset(&special, 0, sizeof special);
+  bool qual_restrict = false;
+  size_t restrict_start = 0;
+  size_t restrict_end = 0;
 
   for (;;) {
     const bg_cexpr_tok *t = &ctx->tok;
@@ -5180,9 +5259,15 @@ static bool bg_cexpr_parse_cast_type(bg_cexpr_ctx *ctx, size_t open_start,
       continue;
     }
     if (bg_cexpr_tok_is_name(t, "restrict")) {
-      return bg_cexpr_fail(
-          ctx, t->start, t->end, ANL_DIAG_UNSUPPORTED,
-          "restrict qualifier is only allowed on pointer types in bindgen");
+      if (!qual_restrict) {
+        restrict_start = t->start;
+        restrict_end = t->end;
+      }
+      qual_restrict = true;
+      if (!bg_cexpr_lex(ctx)) {
+        return false;
+      }
+      continue;
     }
     if (bg_cexpr_tok_is_name(t, "_Atomic")) {
       return bg_cexpr_fail(ctx, t->start, t->end, ANL_DIAG_UNSUPPORTED,
@@ -5519,6 +5604,11 @@ static bool bg_cexpr_parse_cast_type(bg_cexpr_ctx *ctx, size_t open_start,
     return bg_cexpr_fail(ctx, type_start, ctx->tok.start,
                          ANL_DIAG_TYPE_INVALID,
                          "invalid C type specifier combination");
+  }
+  if (qual_restrict && base.kind != BG_TYPE_PTR) {
+    return bg_cexpr_fail(
+        ctx, restrict_start, restrict_end, ANL_DIAG_UNSUPPORTED,
+        "restrict qualifier is only allowed on pointer types in bindgen");
   }
 
   if (bg_cexpr_punct_is(&ctx->tok, '*') ||

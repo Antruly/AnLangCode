@@ -445,6 +445,8 @@ DOC_ASSERTIONS = [
             "指针声明符 `*` 后的 `restrict`",
             "restrict qualifier is only allowed on pointer types in bindgen",
             "array qualifier 'restrict' is not supported by bindgen",
+            "指针 typedef 基位置 `restrict`",
+            "参数数组括号内 `restrict`",
         ],
         "paths": [
             "tests/win_native_smoke.py",
@@ -496,6 +498,9 @@ DOC_ASSERTIONS = [
              "restrict qualifier is only allowed on pointer types in bindgen"),
             ("src/ffi/bindgen.c",
              'bg_tok_is(&p->tok, "restrict")'),
+            ("src/ffi/bindgen.c",
+             'bg_tok_is(t, "restrict")'),
+            ("include/anlangc/bindgen.h", "function-parameter array"),
             ("src/ffi/bindgen.c",
              'bg_cexpr_tok_is_name(&ctx->tok, "restrict")'),
             ("include/anlangc/bindgen.h",
