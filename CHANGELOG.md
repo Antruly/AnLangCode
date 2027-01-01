@@ -11,6 +11,50 @@ conventional commit subjects.
 
 ### Added
 
+- Support C11 anonymous `struct`/`union` members in offline bindgen
+  (`src/ffi/bindgen.c`, `src/ffi/ffi.c`, `src/backend/llvm.c`,
+  `src/eval/eval.c`, `include/anlangc/ffi.h`, `include/anlangc/bindgen.h`,
+  `tests/bindgen_smoke.py`, `docs/C_FFI.md`, `docs/ANLBIND_FORMAT.md`,
+  `make bindgen-test` / `BINDGEN_OK`). `anlangc bindgen` now accepts
+  untagged, declarator-less `struct { ... };`/`union { ... };` member
+  definitions inside struct/union bodies (including recursively nested and
+  typedef-anonymous outer aggregates), treats the anonymous member as an
+  ordinary layout unit (its size/alignment/tail padding contribute to the
+  containing aggregate, with anonymous unions overlapping at the same
+  offset), and flattens its named fields in declaration order into promoted
+  parent fields whose offsets are anonymous-member offset plus inner field
+  offset (union members at offset 0; a union containing an anonymous struct
+  preserves the nested struct's field offsets). The `.anlbind` format is
+  unchanged: output remains flat `(field ...)` entries plus `layout-check`
+  matching clang `sizeof`/`_Alignof`/`offsetof`, and `sizeof`/`_Alignof`/
+  integer casts/`_Static_assert` use the computed layout. Duplicate promoted
+  names (direct, nested, or colliding with named members) fail with
+  `E_FFI_ABI` `duplicate field '...'`; empty anonymous members reuse the
+  empty aggregate diagnostics; bitfields, flexible arrays, `void`/function
+  fields, unsupported storage/qualifiers keep existing diagnostics; a named
+  field whose type is an anonymous aggregate (`struct { ... } in;`),
+  anonymous aggregate array typedefs, and tagged declarator-less nested
+  definitions (`struct inner { int x; };`) remain rejected without silently
+  creating fields. `.anlbind` consumers accept complete, validated explicit
+  `layout-check` layouts (size/align plus every field offset, aligned,
+  in-bounds, first offset 0, explainable as recursive anonymous flattening,
+  minimal aligned size) so flattened overlapping/padded anonymous layouts work in
+  `ffi-check`/`ffi-run`/`ffi-emit-llvm`; irregular aggregates are represented
+  as byte arrays internally in LLVM while preserving SysV eightbyte
+  classification and explicit-offset field access; explicit-layout LLVM
+  `ffi.make` resolves operands in source order but writes overlapping fields
+  in declaration order, matching the interpreter's declaration-order
+  aggregate encoding. `tests/bindgen_smoke.py`
+  converts `struct_anonymous_union` into positive coverage and adds
+  struct/union/nested/typedef/array/pointer/padding positives, clang
+  `offsetof`/`sizeof`/`_Alignof` static-assert layout verification, reorder
+  determinism, a real clang-compiled anonymous-member C library exercised
+  through dynamic `.so` and static `.a` builds with interpreter/native parity
+  and `ffi.make`/`ffi.get` on promoted fields, layout tamper rejections, and
+  duplicate/empty/bitfield/flexible/void/function/storage/qualifier/named-
+  anonymous/tagged-bare negative cases; docs, skills, backlog, header
+  comments and docs-drift assertions are synchronized.
+
 - Support `#error` and `#warning` directives in bindgen preprocessing
   (`src/ffi/bindgen.c`, `include/anlangc/bindgen.h`, `tests/bindgen_smoke.py`,
   `docs/C_FFI.md`, `docs/ANLBIND_FORMAT.md`, `make bindgen-test` /

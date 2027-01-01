@@ -81,6 +81,8 @@ typedef enum bg_named_state {
 typedef struct bg_field {
   const char *name;
   size_t name_len;
+  size_t name_start;
+  size_t name_end;
   bg_type type;
   size_t offset;
 } bg_field;
@@ -3502,50 +3504,37 @@ static bool bg_type_layout(bg_parser *p, const bg_type *type, size_t *size,
   return false;
 }
 
-static bool bg_layout_aggregate(bg_parser *p, bg_named *entry,
-                                size_t start, size_t end) {
-  const bool is_union = entry->kind == BG_NAMED_UNION;
-  size_t current = 0;
-  size_t max_size = 0;
-  size_t max_align = 1;
-  for (size_t i = 0; i < entry->field_count; ++i) {
-    bg_field *field = &entry->fields[i];
-    size_t size = 0;
-    size_t align = 0;
-    if (!bg_type_layout(p, &field->type, &size, &align) || size == 0u ||
-        align == 0u) {
-      return bg_fail(p, start, end, ANL_DIAG_E_FFI_ABI,
-                     "aggregate layout overflow or incomplete field type");
+typedef struct bg_member_decl {
+  bool anonymous;
+  bg_field field;
+  bg_named *anon;
+  size_t offset;
+} bg_member_decl;
+
+static bool bg_push_member(bg_parser *p, bg_member_decl **items,
+                           size_t *count, size_t *cap, bg_member_decl item) {
+  if (*count == *cap) {
+    const size_t new_cap = *cap == 0u ? 4u : *cap * 2u;
+    bg_member_decl *grown =
+        (bg_member_decl *)bg_alloc(p, new_cap, sizeof(bg_member_decl));
+    if (grown == NULL) {
+      return false;
     }
-    if (align > max_align) {
-      max_align = align;
+    if (*count > 0u) {
+      memcpy(grown, *items, *count * sizeof(bg_member_decl));
     }
-    if (is_union) {
-      field->offset = 0;
-      if (size > max_size) {
-        max_size = size;
-      }
-    } else {
-      size_t aligned = 0;
-      if (!bg_align_up(current, align, &aligned) ||
-          size > SIZE_MAX - aligned) {
-        return bg_fail(p, start, end, ANL_DIAG_E_FFI_ABI,
-                       "aggregate layout overflow");
-      }
-      field->offset = aligned;
-      current = aligned + size;
-    }
+    *items = grown;
+    *cap = new_cap;
   }
-  const size_t raw_size = is_union ? max_size : current;
-  size_t total = 0;
-  if (!bg_align_up(raw_size, max_align, &total) || total == 0u) {
-    return bg_fail(p, start, end, ANL_DIAG_E_FFI_ABI,
-                   "aggregate layout overflow");
-  }
-  entry->size = total;
-  entry->align = max_align;
-  entry->layout_ok = true;
+  (*items)[(*count)++] = item;
   return true;
+}
+
+static bool bg_type_is_anonymous_aggregate(const bg_type *type) {
+  return type->kind == BG_TYPE_NAMED && type->named != NULL &&
+         type->named->emit_name == NULL && type->named->tag == NULL &&
+         (type->named->kind == BG_NAMED_STRUCT ||
+          type->named->kind == BG_NAMED_UNION);
 }
 
 static bool bg_push_field(bg_parser *p, bg_named *entry, bg_field field) {
@@ -3568,6 +3557,9 @@ static bool bg_push_field(bg_parser *p, bg_named *entry, bg_field field) {
 static bool bg_parse_aggregate_body(bg_parser *p, bg_named *entry) {
   const size_t open_start = p->tok.start;
   bg_advance(p); /* consume '{' */
+  bg_member_decl *members = NULL;
+  size_t member_count = 0;
+  size_t member_cap = 0;
   while (!p->failed && !bg_is_punct(&p->tok, '}')) {
     if (p->tok.kind == BG_TOK_EOF) {
       return bg_fail(p, open_start, p->tok.end, ANL_DIAG_FORMAT,
@@ -3577,17 +3569,43 @@ static bool bg_parse_aggregate_body(bg_parser *p, bg_named *entry) {
       bg_advance(p);
       continue;
     }
+    const size_t member_start = p->tok.start;
     bg_type base;
-    if (!bg_parse_type_spec(p, &base, false, false)) {
+    if (!bg_parse_type_spec(p, &base, true, false)) {
       return false;
     }
+    const bool base_is_anon = bg_type_is_anonymous_aggregate(&base);
     if (bg_is_punct(&p->tok, ':')) {
       return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
                      "bit-fields are not supported by bindgen");
     }
     if (bg_is_punct(&p->tok, ';')) {
+      if (base_is_anon) {
+        if (base.named->state != BG_NAMED_COMPLETE ||
+            !base.named->layout_ok || base.named->size == 0u ||
+            base.named->align == 0u) {
+          return bg_fail(p, member_start, p->tok.end, ANL_DIAG_E_FFI_ABI,
+                         "aggregate layout overflow or incomplete field "
+                         "type");
+        }
+        bg_member_decl member;
+        memset(&member, 0, sizeof member);
+        member.anonymous = true;
+        member.anon = base.named;
+        if (!bg_push_member(p, &members, &member_count, &member_cap,
+                            member)) {
+          return false;
+        }
+        bg_advance(p); /* consume ';' */
+        continue;
+      }
       return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
                      "expected field name");
+    }
+    if (base_is_anon) {
+      return bg_fail(p, member_start, p->tok.end, ANL_DIAG_UNSUPPORTED,
+                     "anonymous %s types are not supported by bindgen",
+                     bg_kind_name(base.named->kind));
     }
     for (;;) {
       if (p->failed) {
@@ -3623,20 +3641,14 @@ static bool bg_parse_aggregate_body(bg_parser *p, bg_named *entry) {
                                   name_tok.end)) {
         return false;
       }
-      for (size_t i = 0; i < entry->field_count; ++i) {
-        if (entry->fields[i].name_len == name_tok.len &&
-            memcmp(entry->fields[i].name, field_name, name_tok.len) == 0) {
-          return bg_fail(p, name_tok.start, name_tok.end, ANL_DIAG_E_FFI_ABI,
-                         "duplicate field '%.*s'", (int)name_tok.len,
-                         name_tok.text);
-        }
-      }
-      bg_field field;
-      memset(&field, 0, sizeof field);
-      field.name = field_name;
-      field.name_len = name_tok.len;
-      field.type = decl.type;
-      if (!bg_push_field(p, entry, field)) {
+      bg_member_decl member;
+      memset(&member, 0, sizeof member);
+      member.field.name = field_name;
+      member.field.name_len = name_tok.len;
+      member.field.name_start = name_tok.start;
+      member.field.name_end = name_tok.end;
+      member.field.type = decl.type;
+      if (!bg_push_member(p, &members, &member_count, &member_cap, member)) {
         return false;
       }
       if (bg_is_punct(&p->tok, ',')) {
@@ -3660,13 +3672,101 @@ static bool bg_parse_aggregate_body(bg_parser *p, bg_named *entry) {
                    "unterminated %s definition", bg_kind_name(entry->kind));
   }
   bg_advance(p); /* consume '}' */
-  if (entry->field_count == 0u) {
+  if (member_count == 0u) {
     return bg_fail(p, open_start, p->tok.start, ANL_DIAG_UNSUPPORTED,
                    "empty %s types are not supported by bindgen",
                    bg_kind_name(entry->kind));
   }
-  if (!bg_layout_aggregate(p, entry, open_start, p->tok.start)) {
-    return false;
+
+  const bool is_union = entry->kind == BG_NAMED_UNION;
+  size_t current = 0;
+  size_t max_size = 0;
+  size_t max_align = 1;
+  for (size_t i = 0; i < member_count; ++i) {
+    bg_member_decl *member = &members[i];
+    size_t size = 0;
+    size_t align = 0;
+    if (member->anonymous) {
+      if (member->anon == NULL || !member->anon->layout_ok ||
+          member->anon->size == 0u || member->anon->align == 0u) {
+        return bg_fail(p, open_start, p->tok.start, ANL_DIAG_E_FFI_ABI,
+                       "aggregate layout overflow or incomplete field type");
+      }
+      size = member->anon->size;
+      align = member->anon->align;
+    } else if (!bg_type_layout(p, &member->field.type, &size, &align) ||
+               size == 0u || align == 0u) {
+      return bg_fail(p, open_start, p->tok.start, ANL_DIAG_E_FFI_ABI,
+                     "aggregate layout overflow or incomplete field type");
+    }
+    if (align > max_align) {
+      max_align = align;
+    }
+    if (is_union) {
+      member->offset = 0u;
+      if (size > max_size) {
+        max_size = size;
+      }
+    } else {
+      size_t aligned = 0;
+      if (!bg_align_up(current, align, &aligned) ||
+          size > SIZE_MAX - aligned) {
+        return bg_fail(p, open_start, p->tok.start, ANL_DIAG_E_FFI_ABI,
+                       "aggregate layout overflow");
+      }
+      member->offset = aligned;
+      current = aligned + size;
+    }
+  }
+  const size_t raw_size = is_union ? max_size : current;
+  size_t total = 0;
+  if (!bg_align_up(raw_size, max_align, &total) || total == 0u) {
+    return bg_fail(p, open_start, p->tok.start, ANL_DIAG_E_FFI_ABI,
+                   "aggregate layout overflow");
+  }
+  entry->size = total;
+  entry->align = max_align;
+  entry->layout_ok = true;
+
+  for (size_t i = 0; i < member_count; ++i) {
+    const bg_member_decl *member = &members[i];
+    if (member->anonymous) {
+      const bg_named *anon = member->anon;
+      for (size_t j = 0; j < anon->field_count; ++j) {
+        bg_field promoted = anon->fields[j];
+        if (promoted.offset > SIZE_MAX - member->offset) {
+          return bg_fail(p, open_start, p->tok.start, ANL_DIAG_E_FFI_ABI,
+                         "aggregate layout overflow");
+        }
+        promoted.offset += member->offset;
+        for (size_t k = 0; k < entry->field_count; ++k) {
+          if (entry->fields[k].name_len == promoted.name_len &&
+              memcmp(entry->fields[k].name, promoted.name,
+                     promoted.name_len) == 0) {
+            return bg_fail(p, promoted.name_start, promoted.name_end,
+                           ANL_DIAG_E_FFI_ABI, "duplicate field '%.*s'",
+                           (int)promoted.name_len, promoted.name);
+          }
+        }
+        if (!bg_push_field(p, entry, promoted)) {
+          return false;
+        }
+      }
+    } else {
+      bg_field field = member->field;
+      field.offset = member->offset;
+      for (size_t k = 0; k < entry->field_count; ++k) {
+        if (entry->fields[k].name_len == field.name_len &&
+            memcmp(entry->fields[k].name, field.name, field.name_len) == 0) {
+          return bg_fail(p, field.name_start, field.name_end,
+                         ANL_DIAG_E_FFI_ABI, "duplicate field '%.*s'",
+                         (int)field.name_len, field.name);
+        }
+      }
+      if (!bg_push_field(p, entry, field)) {
+        return false;
+      }
+    }
   }
   entry->state = BG_NAMED_COMPLETE;
   return true;

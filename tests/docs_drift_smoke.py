@@ -435,6 +435,9 @@ DOC_ASSERTIONS = [
             "#error directive in bindgen",
             "#warning",
             "#errors",
+            "C11 匿名 `struct`/`union` 成员",
+            "匿名成员偏移加内部字段偏移",
+            "带标签无声明符",
         ],
         "paths": [
             "tests/win_native_smoke.py",
@@ -478,6 +481,10 @@ DOC_ASSERTIONS = [
             ("src/ffi/bindgen.c", "#error directive in bindgen"),
             ("include/anlangc/bindgen.h", "#error directive in bindgen"),
             ("include/anlangc/bindgen.h", "#warning"),
+            ("include/anlangc/bindgen.h", "C11 anonymous struct/union members"),
+            ("src/ffi/bindgen.c", "bg_type_is_anonymous_aggregate"),
+            ("src/ffi/ffi.c", "ffi_resolve_aggregate_layout"),
+            ("src/ffi/ffi.c", "anl_ffi_type_desc_has_explicit_layout"),
         ],
     },
     {

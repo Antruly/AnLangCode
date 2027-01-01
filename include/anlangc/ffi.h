@@ -181,6 +181,7 @@ size_t anl_ffi_type_desc_field_count(const anl_ffi_type_desc *desc);
 const anl_ffi_field_info *anl_ffi_type_desc_field(const anl_ffi_type_desc *desc,
                                                 size_t index);
 bool anl_ffi_type_desc_is_union(const anl_ffi_type_desc *desc);
+bool anl_ffi_type_desc_has_explicit_layout(const anl_ffi_type_desc *desc);
 
 /*
  * Classify a by-value FFI aggregate according to the x86-64 System V ABI

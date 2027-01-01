@@ -375,6 +375,7 @@ struct anl_ffi_type_desc {
   anl_ffi_type type;
   anl_ffi_field_info *fields;
   size_t field_count;
+  bool explicit_layout;
 };
 
 typedef struct ffi_type_table {
@@ -499,6 +500,367 @@ static bool ffi_validate_layout_check(anl_ffi_parser *p, const anl_sexpr *decl,
                       "invalid layout-check entry");
     }
   }
+  return true;
+}
+
+typedef struct ffi_layout_size_entry {
+  int state; /* 0 uncomputed, 1 computing, 2 done */
+  size_t count;
+  size_t sizes[64];
+} ffi_layout_size_entry;
+
+typedef struct ffi_layout_sizes_ctx {
+  const anl_ffi_field_info *fields;
+  const size_t *offsets;
+  size_t field_count;
+  ffi_layout_size_entry *memo;
+  unsigned budget;
+  bool aborted;
+  bool overflow;
+} ffi_layout_sizes_ctx;
+
+static void ffi_layout_size_add(ffi_layout_sizes_ctx *ctx,
+                                ffi_layout_size_entry *entry, size_t size) {
+  for (size_t i = 0; i < entry->count; ++i) {
+    if (entry->sizes[i] == size) {
+      return;
+    }
+  }
+  if (entry->count >= sizeof(entry->sizes) / sizeof(entry->sizes[0])) {
+    ctx->overflow = true;
+    return;
+  }
+  entry->sizes[entry->count++] = size;
+}
+
+static ffi_layout_size_entry *ffi_layout_sizes(ffi_layout_sizes_ctx *ctx,
+                                               ffi_named_kind kind,
+                                               size_t start, size_t end);
+static void ffi_layout_dfs(ffi_layout_sizes_ctx *ctx, ffi_named_kind kind,
+                           size_t start, size_t end, size_t base,
+                           size_t align, size_t pos, size_t cursor,
+                           size_t max_size, ffi_layout_size_entry *out);
+
+static ffi_layout_size_entry *ffi_layout_sizes(ffi_layout_sizes_ctx *ctx,
+                                               ffi_named_kind kind,
+                                               size_t start, size_t end) {
+  const size_t n = ctx->field_count;
+  const size_t kind_index = kind == FFI_NAMED_UNION ? 1u : 0u;
+  const size_t index = (kind_index * n + start) * (n + 1u) + end;
+  ffi_layout_size_entry *entry = &ctx->memo[index];
+  if (entry->state != 0) {
+    return entry;
+  }
+  entry->state = 1;
+  size_t align = 1;
+  for (size_t i = start; i < end; ++i) {
+    const size_t falign = ctx->fields[i].type.align;
+    if (falign == 0u) {
+      entry->state = 2;
+      return entry;
+    }
+    if (falign > align) {
+      align = falign;
+    }
+  }
+  const size_t base = ctx->offsets[start];
+  ffi_layout_dfs(ctx, kind, start, end, base, align, start, 0u, 0u, entry);
+  entry->state = 2;
+  return entry;
+}
+
+static void ffi_layout_dfs(ffi_layout_sizes_ctx *ctx, ffi_named_kind kind,
+                           size_t start, size_t end, size_t base,
+                           size_t align, size_t pos, size_t cursor,
+                           size_t max_size, ffi_layout_size_entry *out) {
+  if (ctx->aborted || ctx->overflow) {
+    return;
+  }
+  if (pos == end) {
+    const size_t raw = kind == FFI_NAMED_UNION ? max_size : cursor;
+    size_t total = 0;
+    if (ffi_align_up(raw, align, &total)) {
+      ffi_layout_size_add(ctx, out, total);
+    }
+    return;
+  }
+  if (ctx->budget == 0u) {
+    ctx->aborted = true;
+    return;
+  }
+  ctx->budget -= 1u;
+  const anl_ffi_field_info *field = &ctx->fields[pos];
+  if (ctx->offsets[pos] < base) {
+    return;
+  }
+  const size_t rel = ctx->offsets[pos] - base;
+  const size_t fsize = field->type.size;
+  const size_t falign = field->type.align ? field->type.align : 1u;
+  if (kind == FFI_NAMED_UNION) {
+    if (rel == 0u) {
+      const size_t next_max = fsize > max_size ? fsize : max_size;
+      ffi_layout_dfs(ctx, kind, start, end, base, align, pos + 1u, cursor,
+                     next_max, out);
+    }
+  } else {
+    size_t expected = 0;
+    if (ffi_align_up(cursor, falign, &expected) && expected == rel &&
+        fsize <= SIZE_MAX - expected) {
+      ffi_layout_dfs(ctx, kind, start, end, base, align, pos + 1u,
+                     expected + fsize, max_size, out);
+    }
+  }
+  for (size_t m = pos + 2u; m <= end && !ctx->aborted && !ctx->overflow;
+       ++m) {
+    size_t galign = 1;
+    for (size_t k = pos; k < m; ++k) {
+      const size_t falign_k =
+          ctx->fields[k].type.align ? ctx->fields[k].type.align : 1u;
+      if (falign_k > galign) {
+        galign = falign_k;
+      }
+    }
+    size_t expoff = 0;
+    if (kind == FFI_NAMED_UNION) {
+      if (rel != 0u) {
+        continue;
+      }
+    } else {
+      if (!ffi_align_up(cursor, galign, &expoff) || expoff != rel) {
+        continue;
+      }
+    }
+    for (size_t gi = 0; gi < 2u; ++gi) {
+      const ffi_named_kind gkind = gi == 0u ? FFI_NAMED_STRUCT : FFI_NAMED_UNION;
+      if (pos == start && m == end && gkind == kind) {
+        continue;
+      }
+      ffi_layout_size_entry *sub = ffi_layout_sizes(ctx, gkind, pos, m);
+      if (ctx->aborted || ctx->overflow) {
+        return;
+      }
+      for (size_t si = 0; si < sub->count; ++si) {
+        const size_t gsize = sub->sizes[si];
+        if (kind == FFI_NAMED_UNION) {
+          const size_t next_max = gsize > max_size ? gsize : max_size;
+          ffi_layout_dfs(ctx, kind, start, end, base, align, m, cursor,
+                         next_max, out);
+        } else if (gsize <= SIZE_MAX - expoff) {
+          ffi_layout_dfs(ctx, kind, start, end, base, align, m,
+                         expoff + gsize, max_size, out);
+        }
+        if (ctx->aborted || ctx->overflow) {
+          return;
+        }
+      }
+    }
+  }
+}
+
+static bool ffi_layout_is_anonymous_flattening(
+    anl_ffi_parser *p, const anl_ffi_field_info *fields,
+    const size_t *offsets, size_t field_count, bool is_union,
+    size_t decl_size) {
+  if (field_count == 0u || field_count > 64u) {
+    return true;
+  }
+  const size_t n = field_count;
+  const size_t cap = 2u * n * (n + 1u);
+  ffi_layout_size_entry *memo = (ffi_layout_size_entry *)anl_arena_alloc(
+      p->arena, cap * sizeof(ffi_layout_size_entry),
+      _Alignof(ffi_layout_size_entry));
+  if (memo == NULL) {
+    p->oom = true;
+    return false;
+  }
+  memset(memo, 0, cap * sizeof(ffi_layout_size_entry));
+  ffi_layout_sizes_ctx ctx;
+  memset(&ctx, 0, sizeof ctx);
+  ctx.fields = fields;
+  ctx.offsets = offsets;
+  ctx.field_count = field_count;
+  ctx.memo = memo;
+  ctx.budget = 200000u;
+  const ffi_named_kind kind =
+      is_union ? FFI_NAMED_UNION : FFI_NAMED_STRUCT;
+  ffi_layout_size_entry *entry = ffi_layout_sizes(&ctx, kind, 0u, n);
+  if (ctx.aborted || ctx.overflow) {
+    return false;
+  }
+  for (size_t i = 0; i < entry->count; ++i) {
+    if (entry->sizes[i] == decl_size) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/* Resolve the effective layout of an aggregate. The flat layout computed
+ * from the declared field list is authoritative by default. A layout-check
+ * that supplies size, align and an offset for every field may instead
+ * declare an explicit layout (used by bindgen for flattened C11 anonymous
+ * struct/union members, where promoted fields overlap or skip padding).
+ * Explicit layouts are validated for alignment, bounds, minimal size and
+ * field order so tampered offsets still fail with the stable diagnostics. */
+static bool ffi_resolve_aggregate_layout(
+    anl_ffi_parser *p, const anl_sexpr *decl,
+    const anl_ffi_field_info *fields, size_t field_count, bool is_union,
+    const size_t *flat_offsets, size_t flat_size, size_t flat_align,
+    size_t *out_offsets, size_t *out_size, size_t *out_align,
+    bool *out_explicit) {
+  const anl_sexpr *check = ffi_find_subform(decl, "layout-check");
+  if (check == NULL) {
+    for (size_t i = 0; i < field_count; ++i) {
+      out_offsets[i] = flat_offsets[i];
+    }
+    *out_size = flat_size;
+    *out_align = flat_align;
+    *out_explicit = false;
+    return true;
+  }
+  size_t *decl_offsets = (size_t *)anl_arena_alloc(
+      p->arena, field_count * sizeof(size_t), _Alignof(size_t));
+  bool *has_offsets = (bool *)anl_arena_alloc(
+      p->arena, field_count * sizeof(bool), _Alignof(bool));
+  if (decl_offsets == NULL || has_offsets == NULL) {
+    p->oom = true;
+    return false;
+  }
+  memset(decl_offsets, 0, field_count * sizeof(size_t));
+  memset(has_offsets, 0, field_count * sizeof(bool));
+  bool has_size = false;
+  bool has_align = false;
+  size_t decl_size = 0;
+  size_t decl_align = 0;
+  for (size_t i = 1; i < check->as.list.len; ++i) {
+    const anl_sexpr *item = check->as.list.items[i];
+    if (!is_list(item) || item->as.list.len == 0 ||
+        !is_atom(item->as.list.items[0])) {
+      return ffi_fail(p, item, ANL_DIAG_FORMAT, "FFI",
+                      "malformed layout check");
+    }
+    const anl_sexpr *head = item->as.list.items[0];
+    if (atom_is(head, "size") && item->as.list.len == 2) {
+      size_t size = 0;
+      if (!parse_size_atom(item->as.list.items[1], &size)) {
+        return ffi_fail(p, item, ANL_DIAG_E_FFI_ABI, "FFI",
+                        "layout-check size mismatch");
+      }
+      has_size = true;
+      decl_size = size;
+    } else if (atom_is(head, "align") && item->as.list.len == 2) {
+      size_t align = 0;
+      if (!parse_size_atom(item->as.list.items[1], &align)) {
+        return ffi_fail(p, item, ANL_DIAG_E_FFI_ABI, "FFI",
+                        "layout-check align mismatch");
+      }
+      has_align = true;
+      decl_align = align;
+    } else if (atom_is(head, "offset") && item->as.list.len == 3 &&
+               is_atom(item->as.list.items[1])) {
+      size_t offset = 0;
+      if (!parse_nonnegative_atom(item->as.list.items[2], &offset)) {
+        return ffi_fail(p, item, ANL_DIAG_FORMAT, "FFI",
+                        "invalid layout offset");
+      }
+      const anl_sexpr *field_atom = item->as.list.items[1];
+      bool found = false;
+      size_t pos = 0;
+      for (size_t j = 0; j < field_count; ++j) {
+        if (fields[j].name_len == field_atom->as.atom.len &&
+            memcmp(fields[j].name, field_atom->as.atom.data,
+                   fields[j].name_len) == 0) {
+          pos = j;
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        return ffi_fail(p, item, ANL_DIAG_E_FFI_ABI, "FFI",
+                        "layout-check field offset mismatch");
+      }
+      if (has_offsets[pos] && decl_offsets[pos] != offset) {
+        return ffi_fail(p, item, ANL_DIAG_E_FFI_ABI, "FFI",
+                        "layout-check field offset mismatch");
+      }
+      has_offsets[pos] = true;
+      decl_offsets[pos] = offset;
+    } else {
+      return ffi_fail(p, item, ANL_DIAG_FORMAT, "FFI",
+                      "invalid layout-check entry");
+    }
+  }
+  if (has_align && decl_align != flat_align) {
+    return ffi_fail(p, check, ANL_DIAG_E_FFI_ABI, "FFI",
+                    "layout-check align mismatch");
+  }
+  bool offsets_match_flat = true;
+  for (size_t i = 0; i < field_count; ++i) {
+    if (has_offsets[i] && decl_offsets[i] != flat_offsets[i]) {
+      offsets_match_flat = false;
+    }
+  }
+  if (offsets_match_flat) {
+    if (has_size && decl_size != flat_size) {
+      return ffi_fail(p, check, ANL_DIAG_E_FFI_ABI, "FFI",
+                      "layout-check size mismatch");
+    }
+    for (size_t i = 0; i < field_count; ++i) {
+      out_offsets[i] = flat_offsets[i];
+    }
+    *out_size = flat_size;
+    *out_align = flat_align;
+    *out_explicit = false;
+    return true;
+  }
+  bool complete = has_size;
+  for (size_t i = 0; i < field_count; ++i) {
+    if (!has_offsets[i]) {
+      complete = false;
+    }
+  }
+  if (!complete) {
+    return ffi_fail(p, check, ANL_DIAG_E_FFI_ABI, "FFI",
+                    "layout-check field offset mismatch");
+  }
+  bool ok = decl_size > 0u && decl_offsets[0] == 0u;
+  size_t max_end = 0;
+  for (size_t i = 0; i < field_count; ++i) {
+    const size_t fsize = fields[i].type.size;
+    const size_t falign = fields[i].type.align;
+    const size_t off = decl_offsets[i];
+    if (falign == 0u || off % falign != 0u || off > decl_size ||
+        fsize > decl_size - off) {
+      ok = false;
+      break;
+    }
+    if (off + fsize > max_end) {
+      max_end = off + fsize;
+    }
+  }
+  size_t min_size = 0;
+  if (ok &&
+      (!ffi_align_up(max_end, flat_align, &min_size) ||
+       min_size != decl_size)) {
+    ok = false;
+  }
+  if (ok && !ffi_layout_is_anonymous_flattening(
+                p, fields, decl_offsets, field_count, is_union, decl_size)) {
+    ok = false;
+  }
+  if (p->oom) {
+    return false;
+  }
+  if (!ok) {
+    return ffi_fail(p, check, ANL_DIAG_E_FFI_ABI, "FFI",
+                    "layout-check field offset mismatch");
+  }
+  for (size_t i = 0; i < field_count; ++i) {
+    out_offsets[i] = decl_offsets[i];
+  }
+  *out_size = decl_size;
+  *out_align = flat_align;
+  *out_explicit = true;
   return true;
 }
 
@@ -646,27 +1008,36 @@ static bool ffi_layout_named(anl_ffi_parser *p, const anl_ffi_target *target,
     }
     fields[field_index].name = field->as.list.items[1]->as.atom.data;
     fields[field_index].name_len = field->as.list.items[1]->as.atom.len;
-    fields[field_index].offset = offsets[field_index];
     fields[field_index].type = field_type;
     field_index += 1;
   }
   const size_t raw_size = is_union ? max_size : current;
-  size_t size = 0;
-  if (!ffi_align_up(raw_size, max_align, &size) || size == 0) {
+  size_t flat_size = 0;
+  if (!ffi_align_up(raw_size, max_align, &flat_size) || flat_size == 0) {
     return ffi_fail(p, decl, ANL_DIAG_E_FFI_ABI, "FFI",
                     "aggregate layout overflow");
+  }
+  size_t resolved_size = 0;
+  size_t resolved_align = 0;
+  bool explicit_layout = false;
+  if (!ffi_resolve_aggregate_layout(p, decl, fields, field_count, is_union,
+                                    offsets, flat_size, max_align, offsets,
+                                    &resolved_size, &resolved_align,
+                                    &explicit_layout)) {
+    return false;
+  }
+  for (size_t i = 0; i < field_count; ++i) {
+    fields[i].offset = offsets[i];
   }
   anl_ffi_type type;
   memset(&type, 0, sizeof(type));
   type.kind = ANL_FFI_AGGREGATE;
-  type.size = size;
-  type.align = max_align;
+  type.size = resolved_size;
+  type.align = resolved_align;
   type.desc = named;
   named->fields = fields;
   named->field_count = field_count;
-  if (!ffi_validate_layout_check(p, decl, &type, offsets, field_count)) {
-    return false;
-  }
+  named->explicit_layout = explicit_layout;
   named->type = type;
   named->state = 2;
   *out = type;
@@ -1477,6 +1848,10 @@ anl_status anl_ffi_function_parse_type(anl_arena *arena, const char *name,
 
 bool anl_ffi_type_desc_is_union(const anl_ffi_type_desc *desc) {
   return desc != NULL && desc->kind == FFI_NAMED_UNION;
+}
+
+bool anl_ffi_type_desc_has_explicit_layout(const anl_ffi_type_desc *desc) {
+  return desc != NULL && desc->explicit_layout;
 }
 
 static bool ffi_abi_scalar_supported(const anl_ffi_type *ft) {

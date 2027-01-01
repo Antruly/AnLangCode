@@ -6307,6 +6307,495 @@ def expect_variadic():
     NEG_COUNT += 1
 
 
+ANON_HEADER = """#include <stdint.h>
+#include <stddef.h>
+
+typedef struct {
+  int32_t x;
+  int32_t y;
+} apoint;
+
+typedef int32_t aint_t;
+typedef apoint *apoint_ptr;
+
+struct outer {
+  int32_t a;
+  union {
+    int32_t i;
+    float f;
+  };
+};
+
+typedef struct {
+  union {
+    int32_t i;
+    float f;
+  };
+  int32_t n;
+} rec;
+
+struct nested {
+  int8_t c;
+  struct {
+    int32_t x;
+    union {
+      int16_t s;
+      double d;
+    };
+  };
+  int8_t e;
+};
+
+struct padded {
+  int8_t tag;
+  struct {
+    int32_t x;
+    int8_t y;
+  };
+  int8_t tail;
+};
+
+struct rich {
+  int32_t head;
+  struct {
+    aint_t nums[3];
+    apoint pt;
+    apoint *ptr;
+    int16_t small;
+  };
+  int32_t foot;
+};
+
+union u2 {
+  int32_t a;
+  struct {
+    int8_t c;
+    double d;
+  };
+};
+
+union u3 {
+  struct {
+    int32_t lo;
+    int32_t hi;
+  };
+  double d;
+};
+
+enum anon_metrics {
+  outer_size = sizeof(struct outer),
+  outer_align = _Alignof(struct outer),
+  nested_size = sizeof(struct nested),
+  nested_align = _Alignof(struct nested),
+  rec_size = sizeof(rec),
+  u2_size = sizeof(union u2),
+  u3_align = _Alignof(union u3),
+};
+
+_Static_assert(_Alignof(struct outer) == 4, "outer align");
+_Static_assert(_Alignof(struct nested) == 8, "nested align");
+_Static_assert(sizeof(union u2) == 16, "u2 size");
+_Static_assert(sizeof(union u3) == 8, "u3 size");
+
+struct outer make_outer(int32_t a, int32_t i);
+int32_t outer_sum(struct outer o);
+int32_t outer_sum_ptr(const struct outer *p);
+rec make_rec(int32_t i, int32_t n);
+int32_t rec_sum(rec r);
+struct nested make_nested(void);
+double nested_sum(struct nested n);
+double nested_sum_ptr(const struct nested *p);
+struct padded make_padded(void);
+int32_t padded_sum(struct padded p);
+struct rich make_rich(void);
+int32_t rich_sum(struct rich r);
+union u2 make_u2(void);
+double u2_d(union u2 u);
+union u3 make_u3(void);
+int32_t u3_lo(union u3 u);
+"""
+
+ANON_LIB_C = """#include "anon.h"
+#include <stddef.h>
+
+struct outer make_outer(int32_t a, int32_t i) {
+  struct outer o;
+  o.a = a;
+  o.i = i;
+  return o;
+}
+int32_t outer_sum(struct outer o) { return o.a + o.i; }
+int32_t outer_sum_ptr(const struct outer *p) {
+  return p ? p->a + p->i : -1;
+}
+rec make_rec(int32_t i, int32_t n) {
+  rec r;
+  r.i = i;
+  r.n = n;
+  return r;
+}
+int32_t rec_sum(rec r) { return r.i + r.n; }
+struct nested make_nested(void) {
+  struct nested n;
+  n.c = 1;
+  n.x = 2;
+  n.s = 3;
+  n.d = 4.5;
+  n.e = 5;
+  return n;
+}
+double nested_sum(struct nested n) {
+  return (double)n.c + (double)n.x + (double)n.s + n.d + (double)n.e;
+}
+double nested_sum_ptr(const struct nested *p) {
+  return p ? nested_sum(*p) : -1.0;
+}
+struct padded make_padded(void) {
+  struct padded p;
+  p.tag = 1;
+  p.x = 2;
+  p.y = 3;
+  p.tail = 4;
+  return p;
+}
+int32_t padded_sum(struct padded p) {
+  return (int32_t)p.tag + p.x + (int32_t)p.y + (int32_t)p.tail;
+}
+struct rich make_rich(void) {
+  static apoint target = {7, 8};
+  struct rich r;
+  r.head = 1;
+  r.nums[0] = 2;
+  r.nums[1] = 3;
+  r.nums[2] = 4;
+  r.pt.x = 5;
+  r.pt.y = 6;
+  r.ptr = &target;
+  r.small = 9;
+  r.foot = 10;
+  return r;
+}
+int32_t rich_sum(struct rich r) {
+  return r.head + r.nums[0] + r.nums[1] + r.nums[2] + r.pt.x + r.pt.y +
+         (r.ptr ? r.ptr->x : 0) + (int32_t)r.small + r.foot;
+}
+union u2 make_u2(void) {
+  union u2 u = {0};
+  u.c = 3;
+  u.d = 4.5;
+  return u;
+}
+double u2_d(union u2 u) { return (double)u.a + (double)u.c + u.d; }
+union u3 make_u3(void) {
+  union u3 u = {0};
+  u.lo = 11;
+  u.hi = 22;
+  return u;
+}
+int32_t u3_lo(union u3 u) { return u.lo; }
+"""
+
+
+def expect_anonymous_members():
+    global CHECK_COUNT, NEG_COUNT
+    anon_header = TMP / "anon.h"
+    anon_header.write_text(ANON_HEADER)
+    anon_src = TMP / "anon.c"
+    anon_src.write_text(ANON_LIB_C)
+    anon_lib = TMP / "libanon.so"
+    cc = run([CLANG, "-shared", "-fPIC", "-std=c23", "-I", TMP, anon_src,
+              "-o", anon_lib])
+    if cc.returncode != 0:
+        fail("compile anonymous member test C library", cc)
+    obj = TMP / "anon.o"
+    cc_obj = run([CLANG, "-c", "-O2", "-fPIC", "-std=c23", "-I", TMP,
+                  anon_src, "-o", obj])
+    if cc_obj.returncode != 0:
+        fail("compile static anonymous member test C object", cc_obj)
+    anon_static = TMP / "libanon.a"
+    ar = run([AR, "rcs", anon_static, obj])
+    if ar.returncode != 0:
+        fail("archive anonymous member test C library", ar)
+
+    binding = TMP / "anon.anlbind"
+    p = bindgen(anon_header, binding, link_name="anon",
+                runtime_name=str(anon_lib), binding_id="example.anon")
+    if p.returncode != 0:
+        fail("bindgen anonymous members positive", p)
+    text = binding.read_text()
+
+    type_names = re.findall(
+        r"^    \(type (?:struct|union|enum|opaque) ([a-z0-9_]+)", text, re.M)
+    if type_names != sorted(type_names):
+        fail("bindgen anonymous type declarations are not sorted", extra=text)
+    if type_names != ["anon_metrics", "apoint", "nested", "outer", "padded",
+                      "rec", "rich", "u2", "u3"]:
+        fail(f"unexpected anonymous type set/order: {type_names!r}",
+             extra=text)
+    if "type struct <anonymous>" in text or "type union <anonymous>" in text:
+        fail("anonymous member container types must not be emitted", extra=text)
+
+    required = [
+        "(value outer_size 8)",
+        "(value outer_align 4)",
+        "(value nested_size 32)",
+        "(value nested_align 8)",
+        "(value rec_size 8)",
+        "(value u2_size 16)",
+        "(value u3_align 8)",
+        "(type struct nested\n"
+        "      (field c c-int8)\n"
+        "      (field x c-int32)\n"
+        "      (field s c-int16)\n"
+        "      (field d c-double)\n"
+        "      (field e c-int8)\n"
+        "      (layout-check (size 32) (align 8) (offset c 0) "
+        "(offset x 8) (offset s 16) (offset d 16) (offset e 24)))",
+        "(type struct outer\n"
+        "      (field a c-int32)\n"
+        "      (field i c-int32)\n"
+        "      (field f c-float)\n"
+        "      (layout-check (size 8) (align 4) (offset a 0) "
+        "(offset i 4) (offset f 4)))",
+        "(type struct padded\n"
+        "      (field tag c-int8)\n"
+        "      (field x c-int32)\n"
+        "      (field y c-int8)\n"
+        "      (field tail c-int8)\n"
+        "      (layout-check (size 16) (align 4) (offset tag 0) "
+        "(offset x 4) (offset y 8) (offset tail 12)))",
+        "(type struct rec\n"
+        "      (field i c-int32)\n"
+        "      (field f c-float)\n"
+        "      (field n c-int32)\n"
+        "      (layout-check (size 8) (align 4) (offset i 0) "
+        "(offset f 0) (offset n 4)))",
+        "(type struct rich\n"
+        "      (field head c-int32)\n"
+        "      (field nums (array c-int32 3))\n"
+        "      (field pt apoint)\n"
+        "      (field ptr (ptr apoint))\n"
+        "      (field small c-int16)\n"
+        "      (field foot c-int32)\n"
+        "      (layout-check (size 56) (align 8) (offset head 0) "
+        "(offset nums 8) (offset pt 20) (offset ptr 32) "
+        "(offset small 40) (offset foot 48)))",
+        "(type union u2\n"
+        "      (field a c-int32)\n"
+        "      (field c c-int8)\n"
+        "      (field d c-double)\n"
+        "      (layout-check (size 16) (align 8) (offset a 0) "
+        "(offset c 0) (offset d 8)))",
+        "(type union u3\n"
+        "      (field lo c-int32)\n"
+        "      (field hi c-int32)\n"
+        "      (field d c-double)\n"
+        "      (layout-check (size 8) (align 8) (offset lo 0) "
+        "(offset hi 4) (offset d 0)))",
+    ]
+    for needle in required:
+        if needle not in text:
+            fail(f"bindgen anonymous output missing {needle!r}", extra=text)
+    CHECK_COUNT += 1
+
+    # Former simple negative (`struct_anonymous_union`) is now positive.
+    simple_header = TMP / "anon_simple.h"
+    simple_header.write_text(
+        "struct outer { union { int i; float f; }; };\n"
+        "int outer_read(struct outer o);\n")
+    simple_binding = TMP / "anon_simple.anlbind"
+    ps = bindgen(simple_header, simple_binding, link_name="anon",
+                 runtime_name=str(anon_lib), binding_id="example.anon")
+    if ps.returncode != 0:
+        fail("bindgen former struct_anonymous_union negative", ps)
+    stext = simple_binding.read_text()
+    simple_needle = ("(type struct outer\n"
+                     "      (field i c-int)\n"
+                     "      (field f c-float)\n"
+                     "      (layout-check (size 4) (align 4) "
+                     "(offset i 0) (offset f 0)))")
+    if simple_needle not in stext:
+        fail("bindgen simple anonymous union layout mismatch", extra=stext)
+    CHECK_COUNT += 1
+
+    # Every emitted layout-check must match clang sizeof/_Alignof/offsetof.
+    pat = re.compile(
+        r"\(type (struct|union) ([a-z0-9_]+)\n(.*?)"
+        r"\(layout-check \(size (\d+)\) \(align (\d+)\)(.*?)\)\)", re.S)
+    typedef_names = {"apoint", "rec"}
+    layout_lines = ['#include <stddef.h>', '#include "anon.h"']
+    layout_types = 0
+    for m in pat.finditer(text):
+        kind, name, _body, size, align, rest = m.groups()
+        ctype = name if name in typedef_names else f"{kind} {name}"
+        layout_lines.append(
+            f'_Static_assert(sizeof({ctype}) == {size}, "size {name}");')
+        layout_lines.append(
+            f'_Static_assert(_Alignof({ctype}) == {align}, "align {name}");')
+        for fname, off in re.findall(
+                r"\(offset ([a-z0-9_]+) (\d+)\)", rest):
+            layout_lines.append(
+                f'_Static_assert(offsetof({ctype}, {fname}) == {off}, '
+                f'"offset {name}.{fname}");')
+        layout_types += 1
+    if layout_types != 8:
+        fail(f"unexpected clang layout-check type count: {layout_types}")
+    layout_src = TMP / "anon_layout_check.c"
+    layout_src.write_text("\n".join(layout_lines) +
+                          "\nint main(void) { return 0; }\n")
+    layout_bin = TMP / "anon_layout_check.bin"
+    lc = run([CLANG, "-std=c23", "-I", TMP, layout_src, "-o", layout_bin])
+    if lc.returncode != 0:
+        fail("clang compile anonymous layout-check static assertions", lc)
+    lr = subprocess.run([str(layout_bin)], cwd=str(ROOT), env=clean_env(),
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        timeout=60)
+    if lr.returncode != 0 or lr.stderr:
+        fail("clang anonymous layout-check program failed", extra=lr.stderr)
+    CHECK_COUNT += 1
+
+    # Deterministic output under declaration reordering.
+    header_lines = ANON_HEADER.splitlines()
+    first_proto = next(
+        i for i, ln in enumerate(header_lines)
+        if ln.startswith("struct outer make_outer("))
+    proto_lines = [ln for ln in header_lines[first_proto:] if ln.strip()]
+    reordered = "\n".join(header_lines[:first_proto] +
+                          list(reversed(proto_lines))) + "\n"
+    anon_header2 = TMP / "anon_reordered.h"
+    anon_header2.write_text(reordered)
+    binding2 = TMP / "anon2.anlbind"
+    p2 = bindgen(anon_header2, binding2, link_name="anon",
+                 runtime_name=str(anon_lib), binding_id="example.anon")
+    if p2.returncode != 0:
+        fail("bindgen anonymous reordered header", p2)
+    if binding2.read_bytes() != binding.read_bytes():
+        fail("bindgen anonymous output is not deterministic under reordering",
+             extra=binding2.read_text())
+    CHECK_COUNT += 1
+
+    # Runtime consumption through interpreter (ffi-run) and LLVM native
+    # (ffi-emit-llvm) against both dynamic .so and static .a libraries.
+    app = TMP / "anon_app.anl"
+    app.write_text("""(anl 1 (module anon.app)
+  (fn main (params) (ret i32) (effects io alloc abort task)
+    (let m1 (unsafe (call.extern example.anon make_outer (const i32 3) (const i32 4))))
+    (println (unsafe (call.extern example.anon outer_sum m1)))
+    (let o1 (unsafe (call.extern example.anon make_outer (const i32 3) (const i32 4))))
+    (println (ffi.get o1 i))
+    (let o2 (unsafe (call.extern example.anon make_outer (const i32 3) (const i32 4))))
+    (println (ffi.get o2 a))
+    (let o3 (ffi.make example.anon outer (field a (const i32 10))
+      (field i (const i32 0)) (field f (const f32 2.5))))
+    (println (ffi.get o3 f))
+    (println (unsafe (call.extern example.anon outer_sum_ptr (ptr.null i32))))
+    (let rm (unsafe (call.extern example.anon make_rec (const i32 5) (const i32 6))))
+    (println (unsafe (call.extern example.anon rec_sum rm)))
+    (let r1 (unsafe (call.extern example.anon make_rec (const i32 5) (const i32 6))))
+    (println (ffi.get r1 n))
+    (let r2 (ffi.make example.anon rec (field i (const i32 0))
+      (field f (const f32 0.0)) (field n (const i32 9))))
+    (println (ffi.get r2 n))
+    (let nm (unsafe (call.extern example.anon make_nested)))
+    (println (unsafe (call.extern example.anon nested_sum nm)))
+    (let n1 (unsafe (call.extern example.anon make_nested)))
+    (println (ffi.get n1 x))
+    (let n2 (unsafe (call.extern example.anon make_nested)))
+    (println (ffi.get n2 d))
+    (println (unsafe (call.extern example.anon nested_sum_ptr (ptr.null i32))))
+    (let pm (unsafe (call.extern example.anon make_padded)))
+    (println (unsafe (call.extern example.anon padded_sum pm)))
+    (let rm2 (unsafe (call.extern example.anon make_rich)))
+    (println (unsafe (call.extern example.anon rich_sum rm2)))
+    (let q1 (unsafe (call.extern example.anon make_rich)))
+    (println (ffi.get q1 head))
+    (let q2 (unsafe (call.extern example.anon make_rich)))
+    (println (ffi.get (ffi.get q2 pt) y))
+    (let q3 (unsafe (call.extern example.anon make_rich)))
+    (println (ffi.get q3 small))
+    (let um (unsafe (call.extern example.anon make_u2)))
+    (println (unsafe (call.extern example.anon u2_d um)))
+    (let u1 (unsafe (call.extern example.anon make_u2)))
+    (println (ffi.get u1 c))
+    (println (unsafe (call.extern example.anon u2_d
+      (ffi.make example.anon u2 (field a (const i32 0))
+        (field c (const i8 0)) (field d (const f64 2.5))))))
+    (let u3m (unsafe (call.extern example.anon make_u3)))
+    (println (unsafe (call.extern example.anon u3_lo u3m)))
+    (let u2 (unsafe (call.extern example.anon make_u3)))
+    (println (ffi.get u2 hi))
+    (return (const i32 0))))
+""")
+    expected = (b"7\n4\n3\n2.5\n-1\n11\n6\n9\n12.5\n2\n4.5\n-1\n10\n47\n"
+                b"1\n6\n9\n10.5\n3\n2.5\n11\n22\n")
+
+    chk = run([ANLANG, "ffi-check", ABI, binding, app])
+    if chk.returncode != 0 or b"ffi check ok:" not in chk.stdout:
+        fail("ffi-check anonymous member binding", chk)
+    CHECK_COUNT += 1
+
+    ir = run([ANLANG, "ffi-run", ABI, binding, app])
+    if ir.returncode != 0 or ir.stderr or ir.stdout != expected + b"0\n":
+        fail("ffi-run anonymous member binding mismatch", ir,
+             extra=f"got={ir.stdout!r} expected={expected!r}")
+    ll = TMP / "anon_app.ll"
+    em = run([ANLANG, "ffi-emit-llvm", ABI, binding, app, ll])
+    if em.returncode != 0 or em.stderr or not ll.exists():
+        fail("ffi-emit-llvm anonymous member binding", em)
+    exe = TMP / "anon_app.bin"
+    cc = run([CLANG, "-O2", ll, "-o", exe, f"-L{TMP}", "-lanon",
+              f"-Wl,-rpath,{TMP}", "-lm", "-ldl"])
+    if cc.returncode != 0 or cc.stderr:
+        fail("clang link anonymous member binding IR", cc)
+    rn = subprocess.run([str(exe)], cwd=str(ROOT), env=clean_env(),
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        timeout=60)
+    if rn.returncode != 0 or rn.stderr or rn.stdout != expected:
+        fail("native anonymous member binding mismatch",
+             extra=f"stdout={rn.stdout!r} expected={expected!r}")
+
+    static_exe = TMP / "anon_app_static.bin"
+    cc_s = run([CLANG, "-O2", ll, anon_static, "-o", static_exe,
+                "-lm", "-ldl"])
+    if cc_s.returncode != 0 or cc_s.stderr:
+        fail("clang static link anonymous member binding IR", cc_s)
+    rns = subprocess.run([str(static_exe)], cwd=str(ROOT), env=clean_env(),
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         timeout=60)
+    if rns.returncode != 0 or rns.stderr or rns.stdout != expected:
+        fail("native static anonymous member binding mismatch",
+             extra=f"stdout={rns.stdout!r} expected={expected!r}")
+    readelf = shutil.which("readelf")
+    if readelf is not None:
+        de = run([readelf, "-d", static_exe])
+        if de.returncode != 0 or b"libanon" in de.stdout:
+            fail("static anonymous member binary has dynamic libanon dependency",
+                 de, extra=de.stdout.decode("utf-8", "replace"))
+
+    # FFI consumer rejects tampered layout-check offsets/sizes on flattened
+    # anonymous aggregates.
+    original = binding.read_text()
+
+    def tamper(name, text_value):
+        if text_value == original:
+            fail(f"anonymous tamper {name}: substitution did not change binding")
+        path = TMP / f"tamper_anon_{name}.anlbind"
+        path.write_text(text_value)
+        return path
+
+    off_tamper = tamper("offset", original.replace(
+        "(offset f 4)", "(offset f 12)", 1))
+    ffi_reject("anonymous layout offset tamper",
+               [ANLANG, "ffi-check", ABI, off_tamper, app],
+               "E_FFI_ABI", "layout-check field offset mismatch")
+    size_tamper = tamper("size", original.replace("(size 8) (align 4)",
+                                                  "(size 12) (align 4)", 1))
+    ffi_reject("anonymous layout size tamper",
+               [ANLANG, "ffi-check", ABI, size_tamper, app],
+               "E_FFI_ABI", "layout-check size mismatch")
+    NEG_COUNT += 2
+
+
 def expect_rejections():
     global NEG_COUNT
     cases = [
@@ -6331,9 +6820,51 @@ def expect_rejections():
         ("struct_anonymous_nested",
          "struct outer { struct { int x; } in; };",
          "E_UNSUPPORTED", "anonymous struct"),
-        ("struct_anonymous_union",
-         "struct outer { union { int i; float f; }; };",
+        ("struct_anonymous_nested_union",
+         "struct outer { union { int i; } u; };",
          "E_UNSUPPORTED", "anonymous union"),
+        ("struct_anonymous_duplicate_direct",
+         "struct outer { int x; union { int x; float f; }; };",
+         "E_FFI_ABI", "duplicate field 'x'"),
+        ("struct_anonymous_duplicate_nested",
+         "struct outer { union { struct { int x; }; int x; }; };",
+         "E_FFI_ABI", "duplicate field 'x'"),
+        ("struct_anonymous_duplicate_named_after",
+         "struct outer { union { int i; float f; }; int i; };",
+         "E_FFI_ABI", "duplicate field 'i'"),
+        ("struct_anonymous_empty_struct",
+         "struct outer { struct { }; };",
+         "E_UNSUPPORTED", "empty struct"),
+        ("struct_anonymous_empty_union",
+         "struct outer { union { }; };",
+         "E_UNSUPPORTED", "empty union"),
+        ("struct_anonymous_bitfield_member",
+         "struct outer { union { unsigned a : 3; }; };",
+         "E_UNSUPPORTED", "bit-fields"),
+        ("struct_anonymous_unnamed_bitfield",
+         "struct outer { struct { unsigned : 3; }; };",
+         "E_UNSUPPORTED", "bit-fields"),
+        ("struct_anonymous_flexible_array",
+         "struct outer { struct { int n; int data[]; }; };",
+         "E_UNSUPPORTED", "array types"),
+        ("struct_anonymous_void_field",
+         "struct outer { struct { void x; }; };",
+         "E_TYPE_INVALID", "void is only allowed"),
+        ("struct_anonymous_function_field",
+         "struct outer { struct { int run(int); }; };",
+         "E_UNSUPPORTED", "function-type fields"),
+        ("struct_anonymous_storage",
+         "struct outer { static struct { int x; }; };",
+         "E_UNSUPPORTED", "storage or function specifier"),
+        ("struct_anonymous_qualifier",
+         "struct outer { volatile struct { int x; }; };",
+         "E_UNSUPPORTED", "qualifier 'volatile'"),
+        ("struct_anonymous_tagged_bare_struct",
+         "struct s { struct inner { int x; }; }; int f(struct s v);",
+         "FORMAT", "expected field name"),
+        ("struct_anonymous_tagged_bare_union",
+         "struct s { union inner { int x; }; }; int f(struct s v);",
+         "FORMAT", "expected field name"),
         ("struct_empty",
          "struct empty { }; int f(struct empty e);",
          "E_UNSUPPORTED", "empty struct"),
@@ -7276,6 +7807,7 @@ try:
     expect_consumption(binding, lib)
     agg_binding, agg_lib, agg_static = expect_aggregates()
     expect_aggregate_consumption(agg_binding, agg_lib, agg_static)
+    expect_anonymous_members()
     cb_binding, cb_lib, cb_static = expect_callbacks()
     expect_callback_consumption(cb_binding, cb_lib, cb_static)
     expect_arrays_and_pointers()

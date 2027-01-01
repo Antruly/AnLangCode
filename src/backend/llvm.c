@@ -2121,6 +2121,11 @@ static bool emit_drop_value(bfn *f, const anl_sexpr *t, const char *llty,
   em(f, "  store %s %s, ptr %s", llty, val, slot);
   return emit_drop_mem(f, t, slot);
 }
+static bool ffi_is_explicit_aggregate(const anl_ffi_type *ft) {
+  return ft != NULL && ft->kind == ANL_FFI_AGGREGATE && ft->desc != NULL &&
+         anl_ffi_type_desc_has_explicit_layout(ft->desc);
+}
+
 static bool ffi_type_put(bctx *b, const anl_ffi_type *ft, anl_buf *o) {
   char tmp[64];
   switch (ft->kind) {
@@ -2134,6 +2139,12 @@ static bool ffi_type_put(bctx *b, const anl_ffi_type *ft, anl_buf *o) {
       return anl_buf_append(o, ft->bits == 32 ? "float" : "double", ft->bits == 32 ? 5 : 6);
     case ANL_FFI_POINTER: return anl_buf_append(o, "ptr", 3);
     case ANL_FFI_AGGREGATE: {
+      if (ffi_is_explicit_aggregate(ft)) {
+        if (ft->size == 0u) return false;
+        int cn = snprintf(tmp, sizeof(tmp), "[%zu x i8]", ft->size);
+        if (cn <= 0 || (size_t)cn >= sizeof(tmp)) return false;
+        return anl_buf_append(o, tmp, (size_t)cn);
+      }
       if (!ft->desc) {
         if (ft->array_element == NULL || ft->array_count == 0u) return false;
         char count_buf[32];
@@ -2888,6 +2899,8 @@ static bool emit_ffi_param_abi(bfn *f, bctx *b, const anl_ffi_type *ft,
   if (ft->kind == ANL_FFI_AGGREGATE) {
     char *ity = ffi_ll(b, ft);
     if (!ity) return false;
+    const bool explicit_agg = ffi_is_explicit_aggregate(ft);
+    const size_t agg_align = ft->align ? ft->align : 1u;
     const char *store_ty = vty != NULL ? vty : ity;
     bool byval = ft->size > 16u;
     if (!byval) {
@@ -2905,12 +2918,25 @@ static bool emit_ffi_param_abi(bfn *f, bctx *b, const anl_ffi_type *ft,
     if (byval) {
       char *slot = new_val(f);
       if (!slot) return false;
-      em(f, "  %s = alloca %s", slot, ity);
-      em(f, "  store %s %s, ptr %s", store_ty, val, slot);
+      if (explicit_agg) {
+        em(f, "  %s = alloca %s, align %zu", slot, ity, agg_align);
+        em(f, "  store %s %s, ptr %s, align %zu", store_ty, val, slot,
+           agg_align);
+      } else {
+        em(f, "  %s = alloca %s", slot, ity);
+        em(f, "  store %s %s, ptr %s", store_ty, val, slot);
+      }
       if ((pts != NULL &&
-           !b_append(b, pts, "%sptr byval(%s)", *first ? "" : ", ", ity)) ||
-          !b_append(b, args, "%sptr byval(%s) %s", *first ? "" : ", ", ity,
-                    slot) ||
+           !(explicit_agg
+                 ? b_append(b, pts, "%sptr byval(%s) align %zu",
+                            *first ? "" : ", ", ity, agg_align)
+                 : b_append(b, pts, "%sptr byval(%s)", *first ? "" : ", ",
+                            ity))) ||
+          !(explicit_agg
+                ? b_append(b, args, "%sptr byval(%s) align %zu %s",
+                           *first ? "" : ", ", ity, agg_align, slot)
+                : b_append(b, args, "%sptr byval(%s) %s",
+                           *first ? "" : ", ", ity, slot)) ||
           !ffi_sig_append(sig, "ptr")) {
         return false;
       }
@@ -2921,11 +2947,22 @@ static bool emit_ffi_param_abi(bfn *f, bctx *b, const anl_ffi_type *ft,
       if (strcmp(store_ty, pt) != 0) {
         char *slot = new_val(f);
         if (!slot) return false;
-        em(f, "  %s = alloca %s", slot, ity);
-        em(f, "  store %s %s, ptr %s", store_ty, val, slot);
+        if (explicit_agg) {
+          em(f, "  %s = alloca %s, align %zu", slot, ity, agg_align);
+          em(f, "  store %s %s, ptr %s, align %zu", store_ty, val, slot,
+             agg_align);
+        } else {
+          em(f, "  %s = alloca %s", slot, ity);
+          em(f, "  store %s %s, ptr %s", store_ty, val, slot);
+        }
         char *abi_v = new_val(f);
         if (!abi_v) return false;
-        em(f, "  %s = load %s, ptr %s", abi_v, pt, slot);
+        if (explicit_agg) {
+          em(f, "  %s = load %s, ptr %s, align %zu", abi_v, pt, slot,
+             agg_align);
+        } else {
+          em(f, "  %s = load %s, ptr %s", abi_v, pt, slot);
+        }
         cv = abi_v;
       }
       if ((pts != NULL &&
@@ -3232,11 +3269,25 @@ static bool emit_ffi_call_expr(bfn *f, const anl_ffi_function *fn,
     ret_internal = ffi_ll(b, &fn->ret);
     if (!ret_internal) goto fail;
     if (ret_large) {
+      const bool explicit_ret = ffi_is_explicit_aggregate(&fn->ret);
+      const size_t ret_align = fn->ret.align ? fn->ret.align : 1u;
       sret_slot = new_val(f);
       if (!sret_slot) goto fail;
-      em(f, "  %s = alloca %s", sret_slot, ret_internal);
-      if (!b_append(b, &pts, "ptr sret(%s)", ret_internal) ||
-          !b_append(b, &args, "ptr sret(%s) %s", ret_internal, sret_slot) ||
+      if (explicit_ret) {
+        em(f, "  %s = alloca %s, align %zu", sret_slot, ret_internal,
+           ret_align);
+      } else {
+        em(f, "  %s = alloca %s", sret_slot, ret_internal);
+      }
+      if (!(explicit_ret
+                ? b_append(b, &pts, "ptr sret(%s) align %zu", ret_internal,
+                           ret_align)
+                : b_append(b, &pts, "ptr sret(%s)", ret_internal)) ||
+          !(explicit_ret
+                ? b_append(b, &args, "ptr sret(%s) align %zu %s", ret_internal,
+                           ret_align, sret_slot)
+                : b_append(b, &args, "ptr sret(%s) %s", ret_internal,
+                           sret_slot)) ||
           !ffi_sig_append(&sig, "ptr")) {
         goto fail;
       }
@@ -3292,7 +3343,12 @@ static bool emit_ffi_call_expr(bfn *f, const anl_ffi_function *fn,
       goto fail;
     char *v = new_val(f);
     if (!v) goto fail;
-    em(f, "  %s = load %s, ptr %s", v, ret_internal, sret_slot);
+    if (ffi_is_explicit_aggregate(&fn->ret)) {
+      em(f, "  %s = load %s, ptr %s, align %zu", v, ret_internal, sret_slot,
+         fn->ret.align ? fn->ret.align : 1u);
+    } else {
+      em(f, "  %s = load %s, ptr %s", v, ret_internal, sret_slot);
+    }
     anl_buf_free(&pts);
     anl_buf_free(&args);
     anl_buf_free(&sig);
@@ -3313,13 +3369,25 @@ static bool emit_ffi_call_expr(bfn *f, const anl_ffi_function *fn,
   if (ret_agg) {
     char *internal_v = v;
     if (strcmp(rty, ret_internal) != 0) {
+      const bool explicit_ret = ffi_is_explicit_aggregate(&fn->ret);
+      const size_t ret_align = fn->ret.align ? fn->ret.align : 1u;
       char *slot = new_val(f);
       if (!slot) goto fail;
-      em(f, "  %s = alloca %s", slot, ret_internal);
-      em(f, "  store %s %s, ptr %s", rty, v, slot);
+      if (explicit_ret) {
+        em(f, "  %s = alloca %s, align %zu", slot, ret_internal, ret_align);
+        em(f, "  store %s %s, ptr %s, align %zu", rty, v, slot, ret_align);
+      } else {
+        em(f, "  %s = alloca %s", slot, ret_internal);
+        em(f, "  store %s %s, ptr %s", rty, v, slot);
+      }
       internal_v = new_val(f);
       if (!internal_v) goto fail;
-      em(f, "  %s = load %s, ptr %s", internal_v, ret_internal, slot);
+      if (explicit_ret) {
+        em(f, "  %s = load %s, ptr %s, align %zu", internal_v, ret_internal,
+           slot, ret_align);
+      } else {
+        em(f, "  %s = load %s, ptr %s", internal_v, ret_internal, slot);
+      }
     }
     *ot = ret_internal;
     *ov = internal_v;
@@ -11428,6 +11496,69 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     char *aggty = ffi_ll(b, &info);
     if (!aggty) return false;
     size_t fc = anl_ffi_type_desc_field_count(desc);
+    if (ffi_is_explicit_aggregate(&info)) {
+      const size_t al = info.align ? info.align : 1u;
+      char *slot = new_val(f);
+      if (!slot) return false;
+      em(f, "  %s = alloca %s, align %zu", slot, aggty, al);
+      em(f, "  store %s zeroinitializer, ptr %s, align %zu", aggty, slot, al);
+      /* Resolve operands in source order, then write overlapping promoted
+       * fields in declaration order so the interpreter (which encodes the
+       * structured aggregate in declaration order) and LLVM agree. */
+      const size_t fcap = fc > 0u ? fc : 1u;
+      char **fvty =
+          (char **)anl_arena_alloc(b->arena, fcap * sizeof(char *),
+                                   _Alignof(char *));
+      char **fval =
+          (char **)anl_arena_alloc(b->arena, fcap * sizeof(char *),
+                                   _Alignof(char *));
+      if (fvty == NULL || fval == NULL)
+        return bfail(b, op, "out of memory");
+      memset(fvty, 0, fcap * sizeof(char *));
+      memset(fval, 0, fcap * sizeof(char *));
+      for (size_t i = 3; i < len; ++i) {
+        const anl_sexpr *fld = it[i];
+        if (!form_is(fld, "field") || fld->as.list.len != 3 ||
+            !is_atom(fld->as.list.items[1]))
+          return bfail(b, fld, "invalid ffi.make field");
+        const anl_sexpr *fnm = fld->as.list.items[1];
+        size_t fk = fc;
+        for (size_t k = 0; k < fc; ++k) {
+          const anl_ffi_field_info *cand = anl_ffi_type_desc_field(desc, k);
+          if (cand && cand->name_len == fnm->as.atom.len &&
+              memcmp(cand->name, fnm->as.atom.data, cand->name_len) == 0) {
+            fk = k;
+            break;
+          }
+        }
+        if (fk == fc) return bfail(b, fnm, "unknown FFI field");
+        char *vty = NULL;
+        char *val = NULL;
+        if (!resolve_operand(f, fld->as.list.items[2], &vty, &val, NULL))
+          return false;
+        fvty[fk] = vty;
+        fval[fk] = val;
+      }
+      for (size_t k = 0; k < fc; ++k) {
+        if (fval[k] == NULL) continue;
+        const anl_ffi_field_info *fi = anl_ffi_type_desc_field(desc, k);
+        if (fi == NULL) continue;
+        char *fp = new_val(f);
+        if (!fp) return false;
+        em(f, "  %s = getelementptr i8, ptr %s, i64 %zu", fp, slot,
+           fi->offset);
+        em(f, "  store %s %s, ptr %s, align %zu", fvty[k], fval[k], fp,
+           fi->type.align ? fi->type.align : 1u);
+      }
+      char *res = new_val(f);
+      if (!res) return false;
+      em(f, "  %s = load %s, ptr %s, align %zu", res, aggty, slot, al);
+      *ot = aggty;
+      *ov = res;
+      *ofdesc = desc;
+      *ofbind = bnd;
+      return true;
+    }
     if (anl_ffi_type_desc_is_union(desc)) {
       if (len < 4u) return bfail(b, op, "ffi.make union requires at least one field");
       char *slot = new_val(f);
@@ -11510,10 +11641,23 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     if (!fty) return false;
     char *v = new_val(f);
     if (!v) return false;
-    if (anl_ffi_type_desc_is_union(desc)) {
-      anl_ffi_type info;
-      if (!anl_ffi_type_desc_info(desc, &info))
-        return bfail(b, it[1], "unknown FFI aggregate type");
+    anl_ffi_type info;
+    if (!anl_ffi_type_desc_info(desc, &info))
+      return bfail(b, it[1], "unknown FFI aggregate type");
+    if (ffi_is_explicit_aggregate(&info)) {
+      char *aggty = ffi_ll(b, &info);
+      if (!aggty) return false;
+      size_t al = info.align ? info.align : 1u;
+      char *slot = new_val(f);
+      if (!slot) return false;
+      em(f, "  %s = alloca %s, align %zu", slot, aggty, al);
+      em(f, "  store %s %s, ptr %s, align %zu", vty, val, slot, al);
+      char *fp = new_val(f);
+      if (!fp) return false;
+      em(f, "  %s = getelementptr i8, ptr %s, i64 %zu", fp, slot, fi->offset);
+      em(f, "  %s = load %s, ptr %s, align %zu", v, fty, fp,
+         fi->type.align ? fi->type.align : 1u);
+    } else if (anl_ffi_type_desc_is_union(desc)) {
       char *aggty = ffi_ll(b, &info);
       if (!aggty) return false;
       size_t al = info.align ? info.align : 1u;

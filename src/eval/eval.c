@@ -4863,8 +4863,8 @@ static anl_eval_value *eval_ffi_op(anl_eval_ctx *ev, anl_eval_frame *frame,
           if (info != NULL && info->name_len == name->as.atom.len &&
               memcmp(info->name, name->as.atom.data, info->name_len) == 0) {
             if (fields[j] == NULL ||
-                !ffi_encode_value(ev, &info->type, fields[j], tmp, 0,
-                                  desc_type.size, 0)) {
+                !ffi_encode_value(ev, &info->type, fields[j], tmp,
+                                  info->offset, desc_type.size, 0)) {
               ev_fail(ev, field, ANL_DIAG_TYPE_MISMATCH,
                       "FFI union field does not match binding");
               return NULL;

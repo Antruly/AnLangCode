@@ -43,11 +43,21 @@ typedef struct anl_bindgen_options {
  * baseline x86-64 SysV target and emitted with `(variadic true)` after
  * `(ret ...)`; fixed parameters keep the usual validation, non-baseline
  * targets reject variadic functions, and variadic callbacks remain rejected.
- * Bitfields, anonymous nested aggregates, flexible/zero/unspecified arrays,
- * pointer-to-array types, multidimensional array parameters, array returns,
- * arrays of function pointers, static or initialized definitions, array or
- * function-pointer globals, and function definitions are rejected with
- * diagnostics. Quoted local `#include "..."`
+ * C11 anonymous struct/union members (`struct { ... };`/`union { ... };` with
+ * no tag and no declarator inside a struct/union body) are accepted,
+ * recursively flattened in declaration order into promoted fields of the
+ * containing aggregate with offsets derived from the anonymous member layout
+ * (anonymous unions may overlap promoted fields; containing struct layout
+ * includes the anonymous member's size/align/padding), and emitted as
+ * ordinary flat fields plus the layout-check; duplicate promoted names and
+ * empty anonymous members are rejected, `.anlbind` syntax is unchanged, and
+ * typedef-anonymous outer aggregates work. A named field whose type is an
+ * anonymous aggregate (`struct { int x; } in;`) remains rejected. Bitfields,
+ * named fields of anonymous aggregate types, flexible/zero/unspecified
+ * arrays, pointer-to-array types, multidimensional array parameters, array
+ * returns, arrays of function pointers, static or initialized definitions,
+ * array or function-pointer globals, and function definitions are rejected
+ * with diagnostics. Quoted local `#include "..."`
  * directives are resolved relative to the including header (when
  * `source_path` is provided), expanded once per canonical file identity, and
  * inlined before parsing. Angle-bracket `#include <...>` directives are
