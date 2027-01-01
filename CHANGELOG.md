@@ -117,6 +117,34 @@ conventional commit subjects.
   `docs/AI_TOOLING.md`, `docs/LANGUAGE_COMPLETION.md`, `BACKLOG_AUDIT.md` and
   the changelog are updated.
 
+- Offline C header bindgen multi-level pointers and fixed-size arrays
+  (ABI-01 / issue #109; `src/ffi/bindgen.c`, `tests/bindgen_smoke.py`,
+  `tests/runner.c`): `anlangc bindgen` now parses arbitrary pointer depth in
+  typedefs, function parameters/returns, struct/union fields and callback
+  parameters/returns, normalizing per-level `const` to `(ptr-const ...)` /
+  `(ptr ...)` without leaking typedef names, and parses fixed-size array
+  fields, array typedefs, multidimensional/nested arrays and parenthesized
+  array-related declarators. Struct/union array fields emit `(array ELEM N)`
+  with computed x86-64 System V layout (size `N * sizeof(ELEM)`, element
+  alignment, field offsets; baseline pointer size/alignment 8/8); array and
+  array-typedef function parameters (including callback parameters) decay to
+  element pointers per C rules with element `const` preserved. Flexible,
+  zero-length, unspecified, negative and non-literal arrays, pointer-to-array
+  types, multidimensional array parameters, array returns, arrays of function
+  pointers, arrays of void/incomplete/recursive elements and anonymous
+  aggregate array typedefs keep stable `E_UNSUPPORTED`/`E_TYPE_INVALID`/
+  `E_FFI_ABI`/`FORMAT` diagnostics. `tests/bindgen_smoke.py` converts the old
+  pointer-to-pointer/array negatives into positives and adds real C library
+  coverage for nested arrays, pointer/enum/struct element arrays, multi-level
+  pointer and const forms, array parameter decay, callbacks with array and
+  pointer-to-pointer parameters, dynamic/static linkage with
+  `ffi-check`/`ffi-run`/`ffi-emit-llvm` interpreter/native parity, layout/array
+  tamper rejections and replacement negative cases; `tests/runner.c` extends
+  FFI layout unit checks for nested arrays, `(ptr (ptr ...))`, zero-length
+  array and layout mismatch rejection. `docs/C_FFI.md`,
+  `docs/ANLBIND_FORMAT.md`, `docs/AI_TOOLING.md`, `docs/LANGUAGE_COMPLETION.md`,
+  `BACKLOG_AUDIT.md`, `include/anlangc/bindgen.h` and skill docs are updated.
+
 - Native module `.anh` library dependencies and transitive linking (ABI-02,
   issue #109; `src/abi/dual_abi.c`, `backend/llvm.c`, `main.c`): native
   `.anh` gains an optional deterministic `(deps (dep MODULE (contract ...)

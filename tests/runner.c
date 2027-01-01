@@ -1506,7 +1506,13 @@ static void test_ffi_layout_validation(void) {
       "(type opaque handle) "
       "(type struct point (field x c-int) (field y c-int) "
       "(layout-check (size 8) (align 4) (offset x 0) (offset y 4))) "
-      "(type struct buffer (field data (array c-int 4))) "
+      "(type struct buffer (field data (array c-int 4)) "
+      "(layout-check (size 16) (align 4) (offset data 0))) "
+      "(type struct grid "
+      "(field cells (array (array c-int 3) 2)) "
+      "(field link (ptr (ptr c-int))) "
+      "(layout-check (size 32) (align 8) (offset cells 0) "
+      "(offset link 24))) "
       "(type enum color (underlying c-int) (value red 0) (value blue 1))) "
       "(functions "
       "(fn use_handle (symbol \"use_handle\") "
@@ -1559,6 +1565,24 @@ static void test_ffi_layout_validation(void) {
        "(types (type struct box (field value missing_type))) "
        "(functions))",
        "unknown FFI type name"},
+      {"zero-length array type",
+       "(anlbind 1 (id example.bad) "
+       "(target \"x86_64-unknown-linux-gnu\") "
+       "(c-abi sysv-amd64-v1) "
+       "(library (runtime-name \"libbad.so\")) "
+       "(types (type struct box (field data (array c-int 0)))) "
+       "(functions))",
+       "invalid array type"},
+      {"nested array layout mismatch",
+       "(anlbind 1 (id example.bad) "
+       "(target \"x86_64-unknown-linux-gnu\") "
+       "(c-abi sysv-amd64-v1) "
+       "(library (runtime-name \"libbad.so\")) "
+       "(types (type struct grid "
+       "(field cells (array (array c-int 3) 2)) "
+       "(layout-check (size 20)))) "
+       "(functions))",
+       "layout-check size mismatch"},
   };
   const size_t count = sizeof(invalid) / sizeof(invalid[0]);
   for (size_t i = 0; i < count; ++i) {

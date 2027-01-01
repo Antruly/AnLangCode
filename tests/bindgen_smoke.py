@@ -4,14 +4,16 @@
 Covers scalar/void/pointer/C-string/void-pointer declarations, deterministic
 sorted output, header comment/preprocessor skipping, parameter-name fallbacks,
 typedef chains, struct/union/enum declarations with computed x86-64 SysV
-layout checks, function-pointer/callback typedefs, direct callback parameters,
+layout checks, multi-level pointers with per-level const preservation,
+fixed-size array fields/typedefs and array-parameter decay (including nested
+arrays), function-pointer/callback typedefs, direct callback parameters,
 callback struct fields and real C callback link/run coverage, aggregate/typedef
 headers compiled by clang and consumed through
 `ffi-check`/`ffi-run`/`ffi-emit-llvm` (dynamic and static archive links,
 interpreter/native parity), tampered `.anlbind` contract/ABI/layout/symbol/
 enum/field/callback-signature rejections, and explicit rejections for
-unsupported aggregate, callback boundary, array, variadic, bitfield, global and
-malformed declarations."""
+unsupported aggregate, callback boundary, flexible/zero/unspecified arrays,
+pointer-to-array, variadic, bitfield, global and malformed declarations."""
 import os
 import re
 import shutil
@@ -1253,6 +1255,511 @@ def expect_callback_consumption(binding, cb_lib, cb_static):
                "E_FFI_ABI", "layout-check field offset mismatch")
 
 
+ARR_HEADER = '''#include <stdint.h>
+#include <stddef.h>
+
+typedef int arr4[4];
+typedef int *arrp[4];
+typedef const int carr[4];
+typedef int **ipp;
+typedef const int **cpp;
+typedef int * const cpi;
+typedef const int *pci;
+typedef cpi *pcpi;
+typedef pci *ppci;
+typedef arr4 arr4_alias;
+typedef int arr2d_t[2][3];
+
+struct point {
+  int32_t x;
+  int32_t y;
+};
+
+struct matrix {
+  int m[2][3];
+  int32_t magic;
+};
+typedef struct matrix matrix_t;
+
+struct board {
+  arr2d_t cells;
+};
+
+struct line {
+  struct point ends[2];
+  int32_t count;
+};
+
+enum color {
+  color_red = 1,
+  color_blue = 4,
+};
+
+struct palette {
+  enum color colors[3];
+  int32_t n;
+};
+
+struct node {
+  int32_t value;
+  struct node *next;
+};
+
+union payload {
+  int32_t words[2];
+  double d;
+};
+
+struct with_ptrs {
+  int **pp;
+  const int **cpptr;
+  int *arr[2];
+  arr4 nums;
+};
+
+int *arr_data(void);
+int **ptr_arr_data(void);
+int32_t arr_sum(arr4 values);
+int32_t carr_sum(carr values);
+int32_t ptr_arr_sum(arrp values);
+int32_t arr_param_decay(int values[4], const int cvalues[], arr4_alias values2, int *ptrs[2]);
+matrix_t matrix_make(int32_t base);
+int32_t matrix_sum(matrix_t m);
+int32_t board_sum(struct board b);
+struct line line_make(int32_t a, int32_t b);
+int32_t line_sum(struct line l);
+struct palette palette_make(int32_t a);
+int32_t palette_sum(struct palette p);
+struct with_ptrs with_ptrs_make(void);
+int32_t with_ptrs_sum(struct with_ptrs w);
+int **pp_global(void);
+int pp_value(const int **pp);
+int32_t nested_ptr_value(int **pp);
+int ***ppp_null(void);
+const char *const *strvec_null(void);
+int32_t apply_cb_arr(int32_t (*cb)(int32_t[4]), int32_t base);
+int32_t apply_cb_pp(int32_t (*cb)(const int **), int32_t value);
+'''
+
+ARR_LIB_C = '''#include "arrgen.h"
+#include <stddef.h>
+
+static int g_arr[4] = {1, 2, 3, 4};
+static int *g_ptrs[2] = {&g_arr[0], &g_arr[3]};
+static int g_pp_val = 42;
+static int *g_pp_slot = &g_pp_val;
+static const int g_cval = 7;
+static const int *g_cp_slot = &g_cval;
+
+int *arr_data(void) { return g_arr; }
+int **ptr_arr_data(void) { return g_ptrs; }
+int32_t arr_sum(arr4 values) {
+  return values[0] + values[1] + values[2] + values[3];
+}
+int32_t carr_sum(carr values) {
+  return values[0] + values[1] + values[2] + values[3];
+}
+int32_t ptr_arr_sum(arrp values) {
+  return (values[0] ? *values[0] : 0) + (values[1] ? *values[1] : 0);
+}
+int32_t arr_param_decay(int values[4], const int cvalues[],
+                        arr4_alias values2, int *ptrs[2]) {
+  return values[0] + values[1] + values[2] + values[3] +
+         cvalues[0] + cvalues[1] + cvalues[2] + cvalues[3] +
+         values2[0] + values2[3] +
+         (ptrs[0] ? *ptrs[0] : 0) + (ptrs[1] ? *ptrs[1] : 0);
+}
+matrix_t matrix_make(int32_t base) {
+  matrix_t r;
+  for (int i = 0; i < 2; ++i) {
+    for (int j = 0; j < 3; ++j) r.m[i][j] = base + i * 3 + j;
+  }
+  r.magic = base * 10;
+  return r;
+}
+int32_t matrix_sum(matrix_t m) {
+  int32_t sum = m.magic;
+  for (int i = 0; i < 2; ++i) {
+    for (int j = 0; j < 3; ++j) sum += m.m[i][j];
+  }
+  return sum;
+}
+int32_t board_sum(struct board b) {
+  int32_t sum = 0;
+  for (int i = 0; i < 2; ++i) {
+    for (int j = 0; j < 3; ++j) sum += b.cells[i][j];
+  }
+  return sum;
+}
+struct line line_make(int32_t a, int32_t b) {
+  struct line l;
+  l.ends[0].x = a;
+  l.ends[0].y = b;
+  l.ends[1].x = a + 1;
+  l.ends[1].y = b + 1;
+  l.count = a + b;
+  return l;
+}
+int32_t line_sum(struct line l) {
+  return l.ends[0].x + l.ends[0].y + l.ends[1].x + l.ends[1].y + l.count;
+}
+struct palette palette_make(int32_t a) {
+  struct palette p;
+  p.colors[0] = color_red;
+  p.colors[1] = color_blue;
+  p.colors[2] = color_red;
+  p.n = a;
+  return p;
+}
+int32_t palette_sum(struct palette p) {
+  return (int32_t)p.colors[0] + (int32_t)p.colors[1] * 10 +
+         (int32_t)p.colors[2] * 100 + p.n;
+}
+struct with_ptrs with_ptrs_make(void) {
+  struct with_ptrs w;
+  w.pp = &g_pp_slot;
+  w.cpptr = &g_cp_slot;
+  w.arr[0] = &g_arr[0];
+  w.arr[1] = NULL;
+  w.nums[0] = 1;
+  w.nums[1] = 2;
+  w.nums[2] = 3;
+  w.nums[3] = 4;
+  return w;
+}
+int32_t with_ptrs_sum(struct with_ptrs w) {
+  int32_t sum = 0;
+  if (w.pp && *w.pp) sum += **w.pp;
+  if (w.cpptr && *w.cpptr) sum += **w.cpptr;
+  if (w.arr[0]) sum += *w.arr[0];
+  if (w.arr[1]) sum += *w.arr[1];
+  sum += w.nums[0] + w.nums[1] + w.nums[2] + w.nums[3];
+  return sum;
+}
+int **pp_global(void) { return &g_pp_slot; }
+int pp_value(const int **pp) { return (pp && *pp) ? **pp : -1; }
+int32_t nested_ptr_value(int **pp) { return (pp && *pp) ? **pp : -2; }
+int ***ppp_null(void) { return NULL; }
+const char *const *strvec_null(void) { return NULL; }
+int32_t apply_cb_arr(int32_t (*cb)(int32_t[4]), int32_t base) {
+  int32_t v[4] = {base, base + 1, base + 2, base + 3};
+  return cb(v);
+}
+int32_t apply_cb_pp(int32_t (*cb)(const int **), int32_t value) {
+  const int *inner = &value;
+  const int **pp = &inner;
+  return cb(pp);
+}
+'''
+
+
+def expect_arrays_and_pointers():
+    global CHECK_COUNT, NEG_COUNT
+    arr_header = TMP / "arrgen.h"
+    arr_header.write_text(ARR_HEADER)
+    arr_src = TMP / "arrgen.c"
+    arr_src.write_text(ARR_LIB_C)
+    arr_lib = TMP / "libarrgen.so"
+    cc = run([CLANG, "-shared", "-fPIC", "-std=c23", "-I", TMP, arr_src,
+              "-o", arr_lib])
+    if cc.returncode != 0:
+        fail("compile array/pointer test C library", cc)
+    obj = TMP / "arrgen.o"
+    cc_obj = run([CLANG, "-c", "-O2", "-fPIC", "-std=c23", "-I", TMP,
+                  arr_src, "-o", obj])
+    if cc_obj.returncode != 0:
+        fail("compile static array/pointer test C object", cc_obj)
+    arr_static = TMP / "libarrgen.a"
+    ar = run([AR, "rcs", arr_static, obj])
+    if ar.returncode != 0:
+        fail("archive array/pointer test C library", ar)
+
+    binding = TMP / "arrgen.anlbind"
+    p = bindgen(arr_header, binding, link_name="arrgen",
+                runtime_name=str(arr_lib), binding_id="example.arr")
+    if p.returncode != 0:
+        fail("bindgen array/pointer positive", p)
+    text = binding.read_text()
+
+    type_names = re.findall(
+        r"^    \(type (?:struct|union|enum|opaque) ([a-z0-9_]+)", text, re.M)
+    if type_names != ["board", "color", "line", "matrix", "node", "palette",
+                      "payload", "point", "with_ptrs"]:
+        fail(f"unexpected array/pointer type set/order: {type_names!r}",
+             extra=text)
+    fn_names = re.findall(r"^    \(fn ([a-z0-9_]+)\n", text, re.M)
+    if fn_names != sorted(fn_names):
+        fail("bindgen array/pointer function order is not sorted", extra=text)
+
+    required = [
+        "(type struct board\n"
+        "      (field cells (array (array c-int 3) 2))\n"
+        "      (layout-check (size 24) (align 4) (offset cells 0)))",
+        "(type struct line\n"
+        "      (field ends (array point 2))\n"
+        "      (field count c-int32)\n"
+        "      (layout-check (size 20) (align 4) "
+        "(offset ends 0) (offset count 16)))",
+        "(type struct matrix\n"
+        "      (field m (array (array c-int 3) 2))\n"
+        "      (field magic c-int32)\n"
+        "      (layout-check (size 28) (align 4) "
+        "(offset m 0) (offset magic 24)))",
+        "(type struct palette\n"
+        "      (field colors (array color 3))\n"
+        "      (field n c-int32)\n"
+        "      (layout-check (size 16) (align 4) "
+        "(offset colors 0) (offset n 12)))",
+        "(type union payload\n"
+        "      (field words (array c-int32 2))\n"
+        "      (field d c-double)\n"
+        "      (layout-check (size 8) (align 8) "
+        "(offset words 0) (offset d 0)))",
+        "(type struct with_ptrs\n"
+        "      (field pp (ptr (ptr c-int)))\n"
+        "      (field cpptr (ptr (ptr-const c-int)))\n"
+        "      (field arr (array (ptr c-int) 2))\n"
+        "      (field nums (array c-int 4))\n"
+        "      (layout-check (size 48) (align 8) "
+        "(offset pp 0) (offset cpptr 8) (offset arr 16) "
+        "(offset nums 32)))",
+        "(params (values (ptr c-int)))\n      (ret c-int32)",
+        "(params (values (ptr-const c-int)))\n      (ret c-int32)",
+        "(params (values (ptr (ptr c-int))))\n      (ret c-int32)",
+        "(params (values (ptr c-int)) (cvalues (ptr-const c-int)) "
+        "(values2 (ptr c-int)) (ptrs (ptr (ptr c-int))))",
+        "(params (m matrix))\n      (ret c-int32)",
+        "(params (base c-int32))\n      (ret matrix)",
+        "(params (b board))\n      (ret c-int32)",
+        "(params (l line))\n      (ret c-int32)",
+        "(params (p palette))\n      (ret c-int32)",
+        "(params (w with_ptrs))\n      (ret c-int32)",
+        "(ret with_ptrs)",
+        "(ret (ptr (ptr c-int)))",
+        "(params (pp (ptr (ptr-const c-int))))\n      (ret c-int)",
+        "(params (pp (ptr (ptr c-int))))\n      (ret c-int32)",
+        "(ret (ptr (ptr (ptr c-int))))",
+        "(ret (ptr-const (ptr-const c-char)))",
+        "(params (cb (fnptr (params (ptr c-int32)) (ret c-int32))) "
+        "(base c-int32))",
+        "(params (cb (fnptr (params (ptr (ptr-const c-int))) "
+        "(ret c-int32))) (value c-int32))",
+    ]
+    for needle in required:
+        if needle not in text:
+            fail(f"bindgen array/pointer output missing {needle!r}",
+                 extra=text)
+    for leaked in ("arr4", "arrp", "carr", "ipp", "cpp", "cpi", "pci",
+                   "pcpi", "ppci", "arr4_alias", "arr2d_t", "matrix_t"):
+        if re.search(rf"(?<![A-Za-z0-9_]){re.escape(leaked)}(?![A-Za-z0-9_])",
+                     text):
+            fail(f"bindgen array/pointer output leaks typedef name {leaked!r}",
+                 extra=text)
+
+    header_lines = ARR_HEADER.splitlines()
+    first_proto = next(
+        i for i, ln in enumerate(header_lines)
+        if ln.startswith("int *arr_data("))
+    proto_lines = [ln for ln in header_lines[first_proto:] if ln.strip()]
+    reordered = "\n".join(header_lines[:first_proto] +
+                          list(reversed(proto_lines))) + "\n"
+    arr_header2 = TMP / "arrgen_reordered.h"
+    arr_header2.write_text(reordered)
+    binding2 = TMP / "arrgen2.anlbind"
+    p2 = bindgen(arr_header2, binding2, link_name="arrgen",
+                 runtime_name=str(arr_lib), binding_id="example.arr")
+    if p2.returncode != 0:
+        fail("bindgen array/pointer reordered header", p2)
+    if binding2.read_bytes() != binding.read_bytes():
+        fail("bindgen array/pointer output is not deterministic under "
+             "reordering", extra=binding2.read_text())
+
+    const_header = TMP / "arrconst.h"
+    const_header.write_text(
+        "typedef int **ipp;\n"
+        "typedef const int **cpp;\n"
+        "typedef int * const cpi;\n"
+        "typedef const int *pci;\n"
+        "typedef cpi *pcpi;\n"
+        "typedef pci *ppci;\n"
+        "typedef int arr4[4];\n"
+        "typedef const int carr[4];\n"
+        "void f1(ipp p, cpp q, pcpi r, ppci s);\n"
+        "void f2(int * const *a, const int * const *b, "
+        "int ** const c, const int ** const d);\n"
+        "void f3(int * const e, const int * const f);\n"
+        "void f4(const arr4 g, arr4 const h);\n"
+        "void f5(const carr i);\n")
+    pc = bindgen(const_header, None, link_name="const",
+                 runtime_name=str(arr_lib), binding_id="example.const")
+    if pc.returncode != 0:
+        fail("bindgen const pointer/array forms", pc)
+    const_text = pc.stdout.decode()
+    const_needles = [
+        "(params (p (ptr (ptr c-int))) (q (ptr (ptr-const c-int))) "
+        "(r (ptr-const (ptr c-int))) (s (ptr (ptr-const c-int))))",
+        "(params (a (ptr-const (ptr c-int))) "
+        "(b (ptr-const (ptr-const c-int))) "
+        "(c (ptr (ptr c-int))) (d (ptr (ptr-const c-int))))",
+        "(params (e (ptr c-int)) (f (ptr-const c-int)))",
+        "(params (g (ptr-const c-int)) (h (ptr-const c-int)))",
+        "(params (i (ptr-const c-int)))",
+    ]
+    for needle in const_needles:
+        if needle not in const_text:
+            fail(f"bindgen const form missing {needle!r}", extra=const_text)
+    for leaked in ("ipp", "cpp", "cpi", "pci", "pcpi", "ppci", "arr4",
+                   "carr"):
+        if re.search(rf"(?<![A-Za-z0-9_]){re.escape(leaked)}(?![A-Za-z0-9_])",
+                     const_text):
+            fail(f"bindgen const form leaks {leaked!r}", extra=const_text)
+    CHECK_COUNT += 1
+
+    src = TMP / "arr_app.anl"
+    src.write_text('''(anl 1 (module arrgen.app)
+  (fn cb_arr (params (p (rawptr u8))) (ret i32) (effects) (safety unsafe)
+    (export c)
+    (return (const i32 33)))
+  (fn cb_pp (params (p (rawptr u8))) (ret i32) (effects) (safety unsafe)
+    (export c)
+    (return (const i32 44)))
+  (fn main (params) (ret i32) (effects io alloc abort task)
+    (let data (unsafe (call.extern example.arr arr_data)))
+    (println (unsafe (call.extern example.arr arr_sum data)))
+    (println (unsafe (call.extern example.arr carr_sum data)))
+    (let ptrs (unsafe (call.extern example.arr ptr_arr_data)))
+    (println (unsafe (call.extern example.arr ptr_arr_sum ptrs)))
+    (println (unsafe (call.extern example.arr arr_param_decay
+      data data data ptrs)))
+    (let m (unsafe (call.extern example.arr matrix_make (const i32 10))))
+    (println (unsafe (call.extern example.arr matrix_sum m)))
+    (println (unsafe (call.extern example.arr matrix_sum
+      (ffi.make example.arr matrix
+        (field m (array (array i32 3)
+          (array i32 (const i32 1) (const i32 2) (const i32 3))
+          (array i32 (const i32 4) (const i32 5) (const i32 6))))
+        (field magic (const i32 100))))))
+    (println (unsafe (call.extern example.arr board_sum
+      (ffi.make example.arr board
+        (field cells (array (array i32 3)
+          (array i32 (const i32 1) (const i32 2) (const i32 3))
+          (array i32 (const i32 4) (const i32 5) (const i32 6))))))))
+    (let l (unsafe (call.extern example.arr line_make
+      (const i32 3) (const i32 4))))
+    (println (unsafe (call.extern example.arr line_sum l)))
+    (let pal (unsafe (call.extern example.arr palette_make (const i32 5))))
+    (println (unsafe (call.extern example.arr palette_sum pal)))
+    (let pp (unsafe (call.extern example.arr pp_global)))
+    (println (unsafe (ptr.is_null pp)))
+    (let wp (unsafe (call.extern example.arr with_ptrs_make)))
+    (let wpp (ffi.get wp pp))
+    (println (unsafe (ptr.is_null wpp)))
+    (let wm (unsafe (call.extern example.arr with_ptrs_make)))
+    (println (unsafe (call.extern example.arr with_ptrs_sum wm)))
+    (println (unsafe (call.extern example.arr pp_value pp)))
+    (println (unsafe (call.extern example.arr nested_ptr_value pp)))
+    (let ppp (unsafe (call.extern example.arr ppp_null)))
+    (println (unsafe (ptr.is_null ppp)))
+    (let sv (unsafe (call.extern example.arr strvec_null)))
+    (println (unsafe (ptr.is_null sv)))
+    (let cb1 (unsafe (export.fnptr cb_arr)))
+    (println (unsafe (call.extern example.arr apply_cb_arr cb1
+      (const i32 5))))
+    (let cb2 (unsafe (export.fnptr cb_pp)))
+    (println (unsafe (call.extern example.arr apply_cb_pp cb2
+      (const i32 9))))
+    (return (const i32 0))))
+''')
+    expected = (b"10\n10\n5\n30\n175\n121\n21\n23\n146\nfalse\nfalse\n60\n"
+                b"42\n42\ntrue\ntrue\n33\n44\n")
+
+    chk = run([ANLANG, "ffi-check", ABI, binding, src])
+    if chk.returncode != 0 or b"ffi check ok:" not in chk.stdout:
+        fail("ffi-check generated array/pointer binding", chk)
+    CHECK_COUNT += 1
+
+    ir = run([ANLANG, "ffi-run", ABI, binding, src])
+    if ir.returncode != 0 or ir.stderr or ir.stdout != expected + b"0\n":
+        fail("ffi-run generated array/pointer binding mismatch", ir)
+
+    ll = TMP / "arr_app.ll"
+    em = run([ANLANG, "ffi-emit-llvm", ABI, binding, src, ll])
+    if em.returncode != 0 or em.stderr or not ll.exists():
+        fail("ffi-emit-llvm generated array/pointer binding", em)
+    exe = TMP / "arr_app.bin"
+    cc = run([CLANG, "-O2", ll, "-o", exe, f"-L{TMP}", "-larrgen",
+              f"-Wl,-rpath,{TMP}", "-lm", "-ldl"])
+    if cc.returncode != 0 or cc.stderr:
+        fail("clang link generated array/pointer binding IR", cc)
+    rn = subprocess.run([str(exe)], cwd=str(ROOT), env=clean_env(),
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        timeout=60)
+    if rn.returncode != 0 or rn.stderr or rn.stdout != expected:
+        fail("native generated array/pointer binding mismatch",
+             extra=f"stdout={rn.stdout!r} expected={expected!r}")
+
+    static_exe = TMP / "arr_app_static.bin"
+    cc_s = run([CLANG, "-O2", ll, arr_static, "-o", static_exe,
+                "-lm", "-ldl"])
+    if cc_s.returncode != 0 or cc_s.stderr:
+        fail("clang static link generated array/pointer IR", cc_s)
+    rns = subprocess.run([str(static_exe)], cwd=str(ROOT), env=clean_env(),
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         timeout=60)
+    if rns.returncode != 0 or rns.stderr or rns.stdout != expected:
+        fail("native static generated array/pointer mismatch",
+             extra=f"stdout={rns.stdout!r} expected={expected!r}")
+    readelf = shutil.which("readelf")
+    if readelf is not None:
+        de = run([readelf, "-d", static_exe])
+        if de.returncode != 0 or b"libarrgen" in de.stdout:
+            fail("static array/pointer binary has dynamic libarrgen dependency",
+                 de, extra=de.stdout.decode("utf-8", "replace"))
+
+    original = binding.read_text()
+
+    def tamper(name, text_value):
+        if text_value == original:
+            fail(f"array/pointer tamper {name}: substitution did not change "
+                 "binding")
+        path = TMP / f"tamper_arr_{name}.anlbind"
+        path.write_text(text_value)
+        return path
+
+    size = tamper("layout_size", original.replace(
+        "(size 28)", "(size 32)", 1))
+    ffi_reject("array/pointer layout size tamper",
+               [ANLANG, "ffi-check", ABI, size, src],
+               "E_FFI_ABI", "layout-check size mismatch")
+
+    offset = tamper("layout_offset", original.replace(
+        "(offset cpptr 8)", "(offset cpptr 4)", 1))
+    ffi_reject("array/pointer layout offset tamper",
+               [ANLANG, "ffi-check", ABI, offset, src],
+               "E_FFI_ABI", "layout-check field offset mismatch")
+
+    arrlen = tamper("array_len", original.replace(
+        "(field nums (array c-int 4))",
+        "(field nums (array c-int 2))", 1))
+    ffi_reject("array/pointer array length tamper",
+               [ANLANG, "ffi-check", ABI, arrlen, src],
+               "E_FFI_ABI", "layout-check size mismatch")
+
+    zero = tamper("array_zero", original.replace(
+        "(field nums (array c-int 4))",
+        "(field nums (array c-int 0))", 1))
+    ffi_reject("array/pointer zero length binding tamper",
+               [ANLANG, "ffi-check", ABI, zero, src],
+               "FORMAT", "invalid array type")
+
+    badptr = tamper("const_pointer_arity", original.replace(
+        "(field cpptr (ptr (ptr-const c-int)))",
+        "(field cpptr (ptr-const))", 1))
+    ffi_reject("array/pointer const pointer tamper",
+               [ANLANG, "ffi-check", ABI, badptr, src],
+               "FORMAT", "pointer type takes one argument")
+
+
 def expect_rejections():
     global NEG_COUNT
     cases = [
@@ -1271,9 +1778,6 @@ def expect_rejections():
         ("struct_anonymous_bitfield",
          "struct bits { unsigned : 3; }; int f(struct bits b);",
          "E_UNSUPPORTED", "bit-fields"),
-        ("struct_array_field",
-         "struct arr { int data[4]; }; int f(struct arr a);",
-         "E_UNSUPPORTED", "array types"),
         ("struct_flexible_array",
          "struct flex { int n; int data[]; };",
          "E_UNSUPPORTED", "array types"),
@@ -1307,12 +1811,6 @@ def expect_rejections():
         ("typedef_void",
          "typedef void V;",
          "E_UNSUPPORTED", "typedef of void"),
-        ("typedef_array",
-         "typedef int arr4[4];",
-         "E_UNSUPPORTED", "array types"),
-        ("typedef_pointer_to_pointer",
-         "typedef int **pp;",
-         "E_UNSUPPORTED", "pointer-to-pointer"),
         ("typedef_unknown",
          "typedef missing_t my_t;",
          "E_UNSUPPORTED", "unsupported or undeclared C type"),
@@ -1397,9 +1895,6 @@ def expect_rejections():
          "struct bits { unsigned a : 3; };\n"
          "int apply(int (*cb)(struct bits), int x);",
          "E_UNSUPPORTED", "bit-fields"),
-        ("callback_array_param",
-         "int apply(int (*cb)(int[4]), int x);",
-         "E_UNSUPPORTED", "array types"),
         ("callback_too_many_params",
          "int apply(int (*cb)(int, int, int, int, int, int, int), int x);",
          "E_UNSUPPORTED", "more than 6 parameters"),
@@ -1435,16 +1930,10 @@ def expect_rejections():
          "E_UNSUPPORTED", "variadic"),
         ("variadic_only", "int f(...);",
          "E_UNSUPPORTED", "variadic"),
-        ("array_param", "int sum_arr(int a[4]);",
-         "E_UNSUPPORTED", "array"),
-        ("array_param_empty", "int sum_arr(int a[]);",
-         "E_UNSUPPORTED", "array"),
         ("array_param_static", "int sum_arr(int a[static 4]);",
          "E_UNSUPPORTED", "array"),
         ("global_var", "extern int g;",
          "E_UNSUPPORTED", "global variable"),
-        ("pointer_to_pointer", "int count(char **argv);",
-         "E_UNSUPPORTED", "pointer-to-pointer"),
         ("function_definition", "int add(int a, int b) { return a + b; }",
          "E_UNSUPPORTED", "function definitions"),
         ("long_double", "long double f(long double x);",
@@ -1463,6 +1952,100 @@ def expect_rejections():
          "E_FFI_ABI", "no functions"),
         ("unterminated_comment", "/* broken",
          "FORMAT", "unterminated C comment"),
+        ("struct_zero_length_array",
+         "struct zero { int data[0]; }; int f(struct zero z);",
+         "E_UNSUPPORTED", "zero-length array"),
+        ("struct_negative_array",
+         "struct neg { int data[-1]; }; int f(struct neg n);",
+         "E_UNSUPPORTED", "positive integer constant"),
+        ("struct_nonliteral_array",
+         "struct many { int data[N]; }; int f(struct many m);",
+         "E_UNSUPPORTED", "positive integer literal"),
+        ("struct_expression_array",
+         "struct expr { int data[1 + 2]; }; int f(struct expr e);",
+         "E_UNSUPPORTED", "single integer literal"),
+        ("struct_array_literal_overflow",
+         "struct huge { int data[999999999999999999999999]; }; "
+         "int f(struct huge h);",
+         "E_TYPE_INVALID", "out of range"),
+        ("struct_array_layout_overflow",
+         "struct huge { int data[18446744073709551615]; }; "
+         "int f(struct huge h);",
+         "E_FFI_ABI", "layout overflow"),
+        ("typedef_unspecified_array",
+         "typedef int arr[];",
+         "E_UNSUPPORTED", "unspecified-length array types"),
+        ("typedef_zero_length_array",
+         "typedef int arr0[0];",
+         "E_UNSUPPORTED", "zero-length array"),
+        ("typedef_void_array",
+         "typedef void arr[4];",
+         "E_TYPE_INVALID", "array of void"),
+        ("typedef_array_of_anonymous",
+         "typedef struct { int x; } arr[4];",
+         "E_UNSUPPORTED", "must name the type directly"),
+        ("struct_array_of_void",
+         "struct s { void data[4]; }; int f(struct s x);",
+         "E_TYPE_INVALID", "array of void"),
+        ("struct_array_of_incomplete",
+         "struct item; struct s { struct item items[2]; }; "
+         "int f(struct s x);",
+         "E_UNSUPPORTED", "array element"),
+        ("struct_array_of_recursive",
+         "struct node { struct node next[2]; }; int f(struct node n);",
+         "E_UNSUPPORTED", "recursive by-value struct"),
+        ("struct_array_of_function_pointers",
+         "typedef int (*cb)(int); struct s { cb cbs[2]; }; "
+         "int f(struct s x);",
+         "E_UNSUPPORTED", "array of function pointer"),
+        ("typedef_array_of_function_pointers",
+         "typedef int (*cbs[2])(int);",
+         "E_UNSUPPORTED", "array of function pointer"),
+        ("typedef_pointer_to_array",
+         "typedef int (*pa)[4];",
+         "E_UNSUPPORTED", "pointer-to-array"),
+        ("typedef_array_pointer_to_array",
+         "typedef int arr4[4]; typedef arr4 *pa;",
+         "E_UNSUPPORTED", "pointer-to-array"),
+        ("struct_field_pointer_to_array",
+         "typedef int arr4[4]; struct s { arr4 *p; }; int f(struct s x);",
+         "E_UNSUPPORTED", "pointer-to-array"),
+        ("param_pointer_to_array",
+         "void f(int (*p)[4]);",
+         "E_UNSUPPORTED", "pointer-to-array"),
+        ("array_return_typedef",
+         "typedef int arr4[4]; arr4 get_arr(void);",
+         "E_TYPE_INVALID", "cannot return an array type"),
+        ("array_return_direct",
+         "int get_arr(void)[4];",
+         "E_TYPE_INVALID", "cannot return an array type"),
+        ("callback_array_return_typedef",
+         "typedef int arr4[4]; typedef arr4 (*cb)(int); int apply(cb c);",
+         "E_TYPE_INVALID", "cannot return an array type"),
+        ("callback_array_return_direct",
+         "int apply(int (*cb)(int)[4]);",
+         "E_TYPE_INVALID", "cannot return an array type"),
+        ("multidim_array_param",
+         "void f(int a[2][3]);",
+         "E_UNSUPPORTED", "multidimensional array parameters"),
+        ("multidim_typedef_array_param",
+         "typedef int arr2d[2][3]; void f(arr2d a);",
+         "E_UNSUPPORTED", "multidimensional array parameters"),
+        ("callback_multidim_array_param",
+         "int apply(int (*cb)(int[2][3]));",
+         "E_UNSUPPORTED", "multidimensional array parameters"),
+        ("array_param_inner_unspecified",
+         "void f(int a[4][]);",
+         "E_UNSUPPORTED", "unspecified inner dimension"),
+        ("array_param_qualifier",
+         "void f(int a[const 4]);",
+         "E_UNSUPPORTED", "array qualifier"),
+        ("callback_array_static",
+         "int apply(int (*cb)(int[static 4]));",
+         "E_UNSUPPORTED", "array types with 'static'"),
+        ("callback_typedef_pointer_to_fnptr",
+         "typedef int (*cb)(int); typedef cb *pcb; int apply(pcb p);",
+         "E_UNSUPPORTED", "pointer-to-pointer function pointer"),
     ]
     for name, header_text, code, needle in cases:
         header = TMP / f"neg_{name}.h"
@@ -1521,6 +2104,7 @@ try:
     expect_aggregate_consumption(agg_binding, agg_lib, agg_static)
     cb_binding, cb_lib, cb_static = expect_callbacks()
     expect_callback_consumption(cb_binding, cb_lib, cb_static)
+    expect_arrays_and_pointers()
     expect_rejections()
 finally:
     shutil.rmtree(TMP, ignore_errors=True)

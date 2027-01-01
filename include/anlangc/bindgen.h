@@ -18,15 +18,21 @@ typedef struct anl_bindgen_options {
 
 /*
  * Generate an `.anlbind` v1 binding from a restricted C header subset:
- * scalar/void/pointer parameters and returns (including `const char *`),
- * plain external function prototypes, and `(effects unknown)`.
- * Typedef chains resolve to canonical scalar/pointer types; named
- * struct/union/enum definitions (plus anonymous aggregate/enum typedefs and
- * pointer-only incomplete tags) emit deterministic `(types ...)` declarations
- * with computed x86-64 System V layout checks when the target is
- * `x86_64-unknown-linux-gnu` with `sysv-amd64-v1`. Function pointers/callbacks,
- * arrays, variadics, bitfields, anonymous nested aggregates, globals and
- * function definitions are rejected with diagnostics.
+ * scalar/void/arbitrary-depth pointer parameters and returns (including
+ * `const char *` and per-level const as `ptr-const`), plain external function
+ * prototypes, and `(effects unknown)`. Typedef chains resolve to canonical
+ * scalar/pointer/array types; named struct/union/enum definitions (plus
+ * anonymous aggregate/enum typedefs and pointer-only incomplete tags) emit
+ * deterministic `(types ...)` declarations with computed x86-64 System V
+ * layout checks when the target is `x86_64-unknown-linux-gnu` with
+ * `sysv-amd64-v1`. Fixed-size array fields and array typedefs emit
+ * `(array ELEM N)` (including nested arrays), and array function parameters
+ * (including callback parameters) decay to element pointers per C rules.
+ * Function pointers/callbacks are inlined as `(fnptr ...)`. Variadics,
+ * bitfields, anonymous nested aggregates, flexible/zero/unspecified arrays,
+ * pointer-to-array types, multidimensional array parameters, array returns,
+ * arrays of function pointers, globals and function definitions are rejected
+ * with diagnostics.
  */
 anl_status anl_bindgen_header(anl_arena *arena, const char *source,
                               size_t length,
