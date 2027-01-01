@@ -8,9 +8,16 @@ Covers:
   mixed capture order, branch/loop construction, cross-function passing to
   top-level functions and `call.fn`/`call.closure` (S3b-b) and import
   rewriting;
-- first-slice and cross-function rejections with stable diagnostics: aggregate
-  storage (struct/enum/array), nested closure captures, non-Copy
-  move-out/drop and reborrow loan/access conflicts in lifted bodies,
+- S3b-e local aggregate storage of `(borrow-mut NAME)` closures: struct
+  fields, enum payloads and fixed arrays, explicit `drop`/auto-drop ending the
+  transferred exclusive loan, `(get h f)`/enum `match`/array slice-index
+  extraction and consumption, field-closure calls and passing to `call.fn` and
+  top-level functions, plus nested outer closures stored in aggregates;
+- first-slice and cross-function rejections with stable diagnostics: nested
+  closure captures, non-Copy move-out/drop and reborrow loan/access conflicts
+  in lifted bodies, aggregate source/survival conflicts (source access while
+  aggregate alive, double drop/use-after-move, aggregate return escape,
+  multi-closure extraction and match/slice result extraction rejection),
   capture-as-value misuse, source
   read/write/move/drop/shared-reborrow/loan conflicts while the exclusive
   capture loan is live, return/callee escape, caller use-after-pass and callee
@@ -18,8 +25,9 @@ Covers:
   ABI/`export c`, generic/trait/coroutine/FFI boundaries and malformed/
   duplicate Core forms;
 - direct `.anlir` positives and Core negatives (`capture.set` on borrow-mut,
-  source conflicts, aggregate storage, nested capture, return escape,
-  use-after-pass, shared-handle type rejection), field write through a
+  source conflicts, aggregate source/double-drop/use-after-move/return escape
+  and multi-closure extraction, nested capture, return escape, use-after-pass,
+  shared-handle type rejection), field write through a
   projected deref place, interpreter vs LLVM native line-by-line parity with
   ASan/LSan clean runs, deterministic emit-llvm SHA-256, and no-closure IR/`.anh`
   byte stability.
@@ -419,17 +427,129 @@ def test_positive_borrow_mut():
     (return (add r x))))
 ''', expected_ret=14)
 
+    # S3b-e: local aggregates holding borrow-mut closures.  The exclusive
+    # loan transfers to the aggregate and ends when it is dropped; the source
+    # is reusable afterwards.
+    check_positive_dual("aggregate_struct", '''(anl 1
+  (module smoke.bmut_agg_struct)
+  (type struct Holder
+    (field f (closure (regions r) (params) (ret u32) (effects)
+                      (captures (borrow-mut r u32)))))
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (write x (add (deref x) (const u32 4)))
+              (return (deref x))))
+    (let h (make Holder (field f f)))
+    (let a (call.fn (get h f)))
+    (let b (call.fn (get h f)))
+    (drop h)
+    (set x (const u32 100))
+    (return (add a (add b x)))))
+''', expected_ret=114)
+
+    check_positive_dual("aggregate_enum", '''(anl 1
+  (module smoke.bmut_agg_enum)
+  (type enum E
+    (variant a (field f (closure (regions r) (params) (ret u32) (effects)
+                                 (captures (borrow-mut r u32)))))
+    (variant b))
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (write x (add (deref x) (const u32 4)))
+              (return (deref x))))
+    (let e (make E a (field f f)))
+    (let r (match e
+             (a f2) (do (let v (call.fn f2)) (drop f2) v)
+             (b) (const u32 0)))
+    (set x (const u32 100))
+    (return (add r x))))
+''', expected_ret=105)
+
+    check_positive_dual("aggregate_array", '''(anl 1
+  (module smoke.bmut_agg_array)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (write x (add (deref x) (const u32 4)))
+              (return (deref x))))
+    (let a (array (closure (regions r) (params) (ret u32) (effects)
+                            (captures (borrow-mut r u32))) f))
+    (let v (with-slice-mut a 0 1 s
+      (with-index-mut s (const u64 0) (r)
+        (do
+          (let g (deref r))
+          (let z (call.fn g))
+          (drop g)
+          z)
+        (const u32 0))))
+    (drop a)
+    (set x (const u32 100))
+    (return (add v x))))
+''', expected_ret=105)
+
+    # Callee storing its direct closure parameter in a local aggregate, calling
+    # through the field and dropping the aggregate; the caller source is
+    # reusable after the consuming call.
+    check_positive_dual("callee_aggregate_storage", '''(anl 1
+  (module smoke.bmut_callee_agg)
+  (type struct Holder
+    (field f (closure (regions r) (params) (ret u32) (effects)
+                      (captures (borrow-mut r u32)))))
+  (fn apply (params (f (closure (regions r) (params) (ret u32) (effects)
+                               (captures (borrow-mut r u32)))))
+    (ret u32) (effects alloc)
+    (let h (make Holder (field f f)))
+    (let v (call.fn (get h f)))
+    (drop h)
+    (return v))
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (write x (add (deref x) (const u32 3)))
+              (return (deref x))))
+    (let r (call apply f))
+    (set x (const u32 50))
+    (return (add r x))))
+''', expected_ret=54)
+
+    # Field extraction via `(get h f)` transfers the loan to the extracted
+    # closure; dropping the extracted closure ends the loan even after `drop h`.
+    check_positive_dual("aggregate_get_extract", '''(anl 1
+  (module smoke.bmut_agg_get)
+  (type struct Holder
+    (field f (closure (regions r) (params) (ret u32) (effects)
+                      (captures (borrow-mut r u32)))))
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (write x (add (deref x) (const u32 4)))
+              (return (deref x))))
+    (let h (make Holder (field f f)))
+    (let g (get h f))
+    (let a (call.fn g))
+    (drop g)
+    (drop h)
+    (set x (const u32 100))
+    (return (add a x))))
+''', expected_ret=105)
+
     # Import rewrite: imported module constructs/calls a borrow-mut closure.
     d = TMP / "import_case"
     d.mkdir(parents=True, exist_ok=True)
     (d / "lib.anl").write_text('''(anl 1
   (module smoke.bmut_lib)
+  (type struct Holder
+    (field f (closure (regions r) (params) (ret u32) (effects)
+                      (captures (borrow-mut r u32)))))
   (fn bump (params (a u32)) (ret u32) (effects alloc)
     (let f (closure (params) (ret u32) (effects) (captures (borrow-mut a))
               (write a (add (deref a) (const u32 3)))
               (return (deref a))))
-    (let r (call.fn f))
-    (drop f)
+    (let h (make Holder (field f f)))
+    (let r (call.fn (get h f)))
+    (drop h)
     (return r)))
 ''', encoding="utf-8")
     main_dir = TMP / "import_main"
@@ -752,6 +872,68 @@ def test_positive_core():
     POS += 1
 
 
+    # Hand-written Core aggregate storage of a borrow-mut closure with
+    # field call, drop ending the source loan and source reuse afterwards.
+    ca = '''(anlir 1
+  (module smoke.bmut_core_agg)
+  (types
+    (type struct H
+      (field f (closure (regions r) (params) (ret u32) (effects)
+                        (captures (borrow-mut r u32))))))
+  (functions
+    (fn main (params) (ret u32) (effects alloc)
+      (locals (x u32) (h H) (a u32))
+      (blocks
+        (block @entry
+          (let %0 (const u32 1))
+          (store $x %0)
+          (let %1 (capture.env (borrow-mut r $x)))
+          (let %2 (closure.make %1 anl_closure_smoke_2ebmut_core_agg__0))
+          (let %3 (make.struct H (field f %2)))
+          (store $h %3)
+          (let %4 (call.closure (field $h f)))
+          (store $a %4)
+          (drop $h)
+          (let %5 (copy $x))
+          (let %6 (copy $a))
+          (let %7 (arith wrap add u32 %6 %5))
+          (drop $a)
+          (drop $x)
+          (return %7))))
+    (fn anl_closure_smoke_2ebmut_core_agg__0
+      (regions r)
+      (params (e (capture-env (borrow-mut r u32))))
+      (ret u32) (effects)
+      (blocks
+        (block @entry
+          (let %0 (capture.get $e 0))
+          (let %1 (const u32 9))
+          (store (deref %0) %1)
+          (let %2 (copy (deref %0)))
+          (return %2))))))
+'''
+    pca = write_case("core_aggregate_pos", "main.anlir", ca)
+    rca = run([ANLANG, "check", pca])
+    if rca.returncode != 0 or b"check ok" not in rca.stdout or rca.stderr:
+        fail("core aggregate positive check failed", rca.stdout, rca.stderr)
+    rica = run([ANLANG, "run", pca])
+    if rica.returncode != 0 or rica.stdout != b"18\n" or rica.stderr:
+        fail("core aggregate positive interpreter mismatch", rica.stdout,
+             rica.stderr)
+    execa = TMP / "core_aggregate_pos.bin"
+    rbca = run([ANLANG, "build", pca, "-o", execa])
+    if rbca.returncode != 0 or not execa.exists():
+        fail("core aggregate positive build failed", rbca.stderr)
+    rnca = subprocess.run([str(execa)], cwd=str(ROOT), env=asan_env(),
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          timeout=180)
+    if rnca.returncode != 18 or rnca.stdout != b"" or rnca.stderr:
+        fail("core aggregate positive native mismatch",
+             f"rc={rnca.returncode}", "stdout=" + repr(rnca.stdout),
+             "stderr=" + repr(rnca.stderr))
+    POS += 1
+
+
 def test_negative_borrow_mut():
     global NEG, CMD_COUNT
     common_ret = "E_UNSUPPORTED"
@@ -814,25 +996,6 @@ def test_negative_borrow_mut():
     (return (call apply f))))
 ''', "E_INIT_READ", "V1", "use of moved local")
 
-    expect_reject("callee_aggregate_storage", '''(anl 1
-  (module smoke.bmneg_callee_agg)
-  (type struct Holder
-    (field f (closure (regions r) (params) (ret u32) (effects)
-                      (captures (borrow-mut r u32)))))
-  (fn apply (params (f (closure (regions r) (params) (ret u32) (effects)
-                               (captures (borrow-mut r u32)))))
-    (ret u32) (effects alloc)
-    (let h (make Holder (field f f)))
-    (drop h)
-    (return (const u32 0)))
-  (fn main (params) (ret u32) (effects alloc)
-    (let x (const u32 1))
-    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
-              (return (deref x))))
-    (return (call apply f))))
-''', "E_UNSUPPORTED", "TYPE",
-       "borrow-mut closures cannot be stored in aggregates in this version")
-
     expect_reject("source_read_before_pass", '''(anl 1
   (module smoke.bmneg_src_read_pass)
   (fn apply (params (f (closure (regions r) (params) (ret u32) (effects)
@@ -849,50 +1012,6 @@ def test_negative_borrow_mut():
     (let r (call apply f))
     (return (add r y))))
 ''', "E_LOAN_CONFLICT", "ANL", "place conflicts with an active loan")
-
-    expect_reject("aggregate_struct", '''(anl 1
-  (module smoke.bmneg_agg_struct)
-  (type struct Holder
-    (field f (closure (regions r) (params) (ret u32) (effects)
-                      (captures (borrow-mut r u32)))))
-  (fn main (params) (ret u32) (effects alloc)
-    (let x (const u32 1))
-    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
-              (return (deref x))))
-    (let h (make Holder (field f f)))
-    (drop h)
-    (return (const u32 0))))
-''', "E_UNSUPPORTED", "TYPE",
-       "borrow-mut closures cannot be stored in aggregates in this version")
-
-    expect_reject("aggregate_enum", '''(anl 1
-  (module smoke.bmneg_agg_enum)
-  (type enum E
-    (variant A
-      (field f (closure (regions r) (params) (ret u32) (effects)
-                        (captures (borrow-mut r u32))))))
-  (fn main (params) (ret u32) (effects alloc)
-    (let x (const u32 1))
-    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
-              (return (deref x))))
-    (let e (make E A (field f f)))
-    (drop e)
-    (return (const u32 0))))
-''', "E_UNSUPPORTED", "TYPE",
-       "borrow-mut closures cannot be stored in aggregates in this version")
-
-    expect_reject("aggregate_array", '''(anl 1
-  (module smoke.bmneg_agg_array)
-  (fn main (params) (ret u32) (effects alloc)
-    (let x (const u32 1))
-    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
-              (return (deref x))))
-    (let a (array (closure (regions r) (params) (ret u32) (effects)
-                            (captures (borrow-mut r u32))) f))
-    (drop a)
-    (return (const u32 0))))
-''', "E_UNSUPPORTED", "TYPE",
-       "borrow-mut closures cannot be stored in aggregates in this version")
 
     expect_reject("nested_outer_use_after_move", '''(anl 1
   (module smoke.bmneg_nested_uam)
@@ -1091,6 +1210,170 @@ def test_negative_borrow_mut():
     (return (const u32 0))))
 ''', "E_LOAN_CONFLICT", "V5",
        "new loan conflicts with an active loan")
+
+    agg_header = '''(anl 1
+  (module smoke.bmneg_AGG_MOD)
+  (type struct Holder
+    (field f (closure (regions r) (params) (ret u32) (effects)
+                      (captures (borrow-mut r u32)))))
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (return (deref x))))
+    (let h (make Holder (field f f)))
+'''
+    for label, body in (
+            ("agg_source_read_while_live", "(let y x)\n    (drop h)\n    (return y)"),
+            ("agg_source_move_while_live", "(let y x)\n    (drop h)\n    (return y)"),
+            ("agg_source_drop_while_live",
+             "(drop x)\n    (drop h)\n    (return (const u32 0))"),
+            ("agg_source_set_while_live",
+             "(set x (const u32 2))\n    (drop h)\n    (return x)"),
+            ("agg_source_borrow_while_live",
+             "(let y (with-borrow x b (deref b)))\n    (drop h)\n    (return y)")):
+        expect_reject(label,
+                      agg_header.replace("AGG_MOD", label) + body + "))\n",
+                      "E_LOAN_CONFLICT", "ANL",
+                      "place conflicts with an active loan")
+
+    expect_reject("agg_source_second_closure_while_live",
+                  agg_header.replace("AGG_MOD", "second") + '''(let g (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (return (deref x))))
+    (drop g)
+    (drop h)
+    (return (const u32 0))))
+''', "E_LOAN_CONFLICT", "V5",
+       "new loan conflicts with an active loan")
+
+    expect_reject("agg_double_drop", agg_header.replace("AGG_MOD", "dd") + '''(drop h)
+    (drop h)
+    (return (const u32 0))))
+''', "E_INIT_READ", "V1", "use of moved local")
+
+    expect_reject("agg_use_after_move", agg_header.replace("AGG_MOD", "uam") + '''(let h2 h)
+    (drop h)
+    (drop h2)
+    (return (const u32 0))))
+''', "E_INIT_READ", "V1", "use of moved local")
+
+    expect_reject("agg_return_escape", '''(anl 1
+  (module smoke.bmneg_agg_escape)
+  (type struct Holder
+    (field f (closure (regions r) (params) (ret u32) (effects)
+                      (captures (borrow-mut r u32)))))
+  (fn make (params) (ret Holder) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (return (deref x))))
+    (return (make Holder (field f f))))
+  (fn main (params) (ret u32) (effects abort) (abort)))
+''', "E_REGION_ESCAPE", "REGION",
+       "closure escapes captured region r")
+
+    expect_reject("agg_enum_return_escape", '''(anl 1
+  (module smoke.bmneg_agg_enum_escape)
+  (type enum E
+    (variant a (field f (closure (regions r) (params) (ret u32) (effects)
+                                 (captures (borrow-mut r u32)))))
+    (variant b))
+  (fn make (params) (ret E) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (return (deref x))))
+    (return (make E a (field f f))))
+  (fn main (params) (ret u32) (effects abort) (abort)))
+''', "E_REGION_ESCAPE", "REGION",
+       "closure escapes captured region r")
+
+    expect_reject("agg_multi_extract", '''(anl 1
+  (module smoke.bmneg_agg_multi)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let y (const u32 2))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (return (deref x))))
+    (let g (closure (params) (ret u32) (effects) (captures (borrow-mut y))
+              (return (deref y))))
+    (let a (array (closure (regions r) (params) (ret u32) (effects)
+                            (captures (borrow-mut r u32))) f g))
+    (let v (with-slice-mut a 0 2 s
+      (with-index-mut s (const u64 0) (r)
+        (do
+          (let h (deref r))
+          (let z (call.fn h))
+          (drop h)
+          z)
+        (const u32 0))))
+    (drop a)
+    (return v)))
+''', "E_UNSUPPORTED", "TYPE",
+       "moving a borrow-mut closure out of an aggregate holding multiple "
+       "borrow-mut closures is not supported in this version")
+
+    expect_reject("agg_by_value_capture", agg_header.replace("AGG_MOD", "cap") + '''(let g (closure (params) (ret u32) (effects) (captures (move h))
+              (return (const u32 0))))
+    (drop g)
+    (return (const u32 0))))
+''', "E_UNSUPPORTED", "TYPE",
+       "nested closure captures of borrow-mut closures are not supported in this version")
+
+    expect_reject("agg_call_argument", '''(anl 1
+  (module smoke.bmneg_agg_arg)
+  (type struct Holder
+    (field f (closure (regions r) (params) (ret u32) (effects)
+                      (captures (borrow-mut r u32)))))
+  (fn take (params (h Holder)) (ret u32) (effects alloc)
+    (drop h)
+    (return (const u32 0)))
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (return (deref x))))
+    (let h (make Holder (field f f)))
+    (return (call take h))))
+''', "E_UNSUPPORTED", "TYPE",
+       "passing borrow-mut closures across functions is not supported in this version")
+
+    expect_reject("agg_match_result_closure", '''(anl 1
+  (module smoke.bmneg_agg_match)
+  (type enum E
+    (variant a (field f (closure (regions r) (params) (ret u32) (effects)
+                                 (captures (borrow-mut r u32)))))
+    (variant b (field f (closure (regions r) (params) (ret u32) (effects)
+                                 (captures (borrow-mut r u32))))))
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let y (const u32 2))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (return (deref x))))
+    (let g (closure (params) (ret u32) (effects) (captures (borrow-mut y))
+              (return (deref y))))
+    (let e (make E a (field f f)))
+    (let h (match e
+             (a f2) f2
+             (b f3) f3))
+    (drop h)
+    (return (const u32 0))))
+''', "E_UNSUPPORTED", "TYPE",
+       "returning borrow-mut closures from match expressions is not supported in this version")
+
+    expect_reject("agg_slice_result_closure", '''(anl 1
+  (module smoke.bmneg_agg_slice)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (return (deref x))))
+    (let a (array (closure (regions r) (params) (ret u32) (effects)
+                            (captures (borrow-mut r u32))) f))
+    (let v (with-slice-mut a 0 1 s
+      (with-index-mut s (const u64 0) (r)
+        (deref r)
+        (const u32 0))))
+    (drop v)
+    (drop a)
+    (return (const u32 0))))
+''', "E_UNSUPPORTED", "TYPE",
+       "extracting borrow-mut closures from slice expressions is not supported in this version")
 
     expect_reject("return_escape", '''(anl 1
   (module smoke.bmneg_escape)
@@ -1336,31 +1619,6 @@ def test_negative_borrow_mut():
        "owned local is not consumed before return",
        filename="main.anlir", core=True)
 
-    expect_reject("core_aggregate_storage", '''(anlir 1
-  (module smoke.bmneg_core_agg)
-  (types
-    (type struct H
-      (field f (closure (regions r) (params) (ret u32) (effects)
-                        (captures (borrow-mut r u32))))))
-  (functions
-    (fn main (params) (ret u32) (effects alloc)
-      (locals (x u32))
-      (blocks (block @entry
-        (let %0 (const u32 1))
-        (store $x %0)
-        (let %1 (capture.env (borrow-mut r $x)))
-        (let %2 (closure.make %1 anl_closure_smoke_2ebmneg_core_agg__0))
-        (let %3 (make.struct H (field f %2)))
-        (return %0))))
-    (fn anl_closure_smoke_2ebmneg_core_agg__0
-      (regions r)
-      (params (e (capture-env (borrow-mut r u32))))
-      (ret u32) (effects)
-      (blocks (block @entry (let %0 (const u32 0)) (return %0))))))
-''', "E_UNSUPPORTED", "TYPE",
-       "borrow-mut closures cannot be stored in aggregates in this version",
-       filename="main.anlir", core=True)
-
     expect_reject("core_nested_outer_source_conflict", '''(anlir 1
   (module smoke.bmneg_core_nested_conflict)
   (functions
@@ -1475,6 +1733,128 @@ def test_negative_borrow_mut():
       (ret u32) (effects)
       (blocks (block @entry (let %0 (const u32 0)) (return %0))))))
 ''', "E_TYPE_INVALID", "TYPE", "cannot mutably borrow shared handle",
+       filename="main.anlir", core=True)
+
+    # S3b-e Core negative cases for aggregate storage.
+    core_agg_header = '''(anlir 1
+  (module smoke.bmneg_core_agg_MOD)
+  (types
+    (type struct H
+      (field f (closure (regions r) (params) (ret u32) (effects)
+                        (captures (borrow-mut r u32))))))
+  (functions
+    (fn main (params) (ret u32) (effects alloc)
+      (locals (x u32) (h H))
+      (blocks (block @entry
+        (let %0 (const u32 1))
+        (store $x %0)
+        (let %1 (capture.env (borrow-mut r $x)))
+        (let %2 (closure.make %1 anl_closure_smoke_2ebmneg_core_agg_MOD__0))
+        (let %3 (make.struct H (field f %2)))
+        (store $h %3)
+'''
+    core_agg_lift = '''
+        (return %0))))
+    (fn anl_closure_smoke_2ebmneg_core_agg_MOD__0
+      (regions r)
+      (params (e (capture-env (borrow-mut r u32))))
+      (ret u32) (effects)
+      (blocks (block @entry (let %0 (const u32 0)) (return %0))))))
+'''
+    expect_reject("core_agg_source_conflict",
+                  core_agg_header.replace("MOD", "read") +
+                  "        (let %4 (copy $x))\n        (drop $h)\n" +
+                  core_agg_lift.replace("MOD", "read"),
+                  "E_LOAN_CONFLICT", "V5", "place conflicts with an active loan",
+                  filename="main.anlir", core=True)
+
+    expect_reject("core_agg_double_drop",
+                  core_agg_header.replace("MOD", "dd") +
+                  "        (drop $h)\n        (drop $h)\n" +
+                  core_agg_lift.replace("MOD", "dd"),
+                  "E_INIT_READ", "V1", "use of moved local",
+                  filename="main.anlir", core=True)
+
+    expect_reject("core_agg_use_after_move",
+                  core_agg_header.replace("MOD", "uam") +
+                  "        (let %4 (move $h))\n        (drop $h)\n" +
+                  "        (drop %4)\n" +
+                  core_agg_lift.replace("MOD", "uam"),
+                  "E_INIT_READ", "V1", "use of moved local",
+                  filename="main.anlir", core=True)
+
+    expect_reject("core_agg_unconsumed",
+                  core_agg_header.replace("MOD", "unc") +
+                  core_agg_lift.replace("MOD", "unc"),
+                  "E_UNCONSUMED_VALUE", "V4",
+                  "owned local is not consumed before return",
+                  filename="main.anlir", core=True)
+
+    expect_reject("core_agg_return_escape", '''(anlir 1
+  (module smoke.bmneg_core_agg_escape)
+  (types
+    (type struct H
+      (field f (closure (regions r) (params) (ret u32) (effects)
+                        (captures (borrow-mut r u32))))))
+  (functions
+    (fn f (params) (ret H) (effects alloc)
+      (locals (x u32) (h H))
+      (blocks (block @entry
+        (let %0 (const u32 1))
+        (store $x %0)
+        (let %1 (capture.env (borrow-mut r $x)))
+        (let %2 (closure.make %1 anl_closure_smoke_2ebmneg_core_agg_escape__0))
+        (let %3 (make.struct H (field f %2)))
+        (store $h %3)
+        (let %4 (move $h))
+        (return %4))))
+    (fn anl_closure_smoke_2ebmneg_core_agg_escape__0
+      (regions r)
+      (params (e (capture-env (borrow-mut r u32))))
+      (ret u32) (effects)
+      (blocks (block @entry (let %0 (const u32 0)) (return %0))))))
+''', "E_REGION_ESCAPE", "REGION",
+       "closure escapes captured region r", filename="main.anlir", core=True)
+
+    expect_reject("core_agg_multi_extract", '''(anlir 1
+  (module smoke.bmneg_core_agg_multi)
+  (types
+    (type struct H2
+      (field f (closure (regions r) (params) (ret u32) (effects)
+                        (captures (borrow-mut r u32))))
+      (field g (closure (regions r) (params) (ret u32) (effects)
+                        (captures (borrow-mut r u32))))))
+  (functions
+    (fn main (params) (ret u32) (effects alloc)
+      (locals (x u32) (y u32) (h H2))
+      (blocks (block @entry
+        (let %0 (const u32 1))
+        (store $x %0)
+        (let %1 (const u32 2))
+        (store $y %1)
+        (let %2 (capture.env (borrow-mut r $x)))
+        (let %3 (closure.make %2 anl_closure_smoke_2ebmneg_core_agg_multi__0))
+        (let %4 (capture.env (borrow-mut r $y)))
+        (let %5 (closure.make %4 anl_closure_smoke_2ebmneg_core_agg_multi__1))
+        (let %6 (make.struct H2 (field f %3) (field g %5)))
+        (store $h %6)
+        (let %7 (move (field $h f)))
+        (drop %7)
+        (drop $h)
+        (return %0))))
+    (fn anl_closure_smoke_2ebmneg_core_agg_multi__0
+      (regions r)
+      (params (e (capture-env (borrow-mut r u32))))
+      (ret u32) (effects)
+      (blocks (block @entry (let %0 (const u32 0)) (return %0))))
+    (fn anl_closure_smoke_2ebmneg_core_agg_multi__1
+      (regions r)
+      (params (e (capture-env (borrow-mut r u32))))
+      (ret u32) (effects)
+      (blocks (block @entry (let %0 (const u32 0)) (return %0))))))
+''', "E_UNSUPPORTED", "TYPE",
+       "moving a borrow-mut closure out of an aggregate holding multiple "
+       "borrow-mut closures is not supported in this version",
        filename="main.anlir", core=True)
 
     # Command matrix consistency for one borrow-mut rejection.

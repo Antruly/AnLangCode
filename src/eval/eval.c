@@ -7244,7 +7244,18 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (!resolve_place(ev, frame, items[1], &slot)) {
       return NULL;
     }
-    return read_place(ev, slot, items[1]);
+    anl_eval_value *value = read_place(ev, slot, items[1]);
+    if (value == NULL) {
+      return NULL;
+    }
+    if (atom_is(head, "move") && *slot != NULL) {
+      *slot = NULL;
+      eval_sync_store_slot(ev, slot);
+      if (ev->failed) {
+        return NULL;
+      }
+    }
+    return value;
   }
   if (atom_is(head, "store")) {
     if (len != 3) {

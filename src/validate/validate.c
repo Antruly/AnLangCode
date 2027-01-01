@@ -142,6 +142,8 @@ typedef struct anl_val_state {
   anl_prov *local_prov;
   uint64_t *facts_true;
   uint64_t *facts_false;
+  anl_cap_set **local_caps;
+  anl_cap_set **temp_caps;
 } anl_val_state;
 
 typedef struct anl_fn_val {
@@ -296,7 +298,8 @@ static bool closure_has_move_captures(const anl_sem_type *type) {
   return false;
 }
 
-static bool type_contains_borrow_mut_closure(const anl_sem_type *type,
+static bool type_contains_borrow_mut_closure(anl_type_checker *chk,
+                                             const anl_sem_type *type,
                                              int depth) {
   if (type == NULL || depth > 16) return false;
   switch (type->kind) {
@@ -304,14 +307,14 @@ static bool type_contains_borrow_mut_closure(const anl_sem_type *type,
     case ANL_SEM_CAPTURE_ENV:
       for (size_t i = 0; i < type->capture_count; ++i) {
         if (type->captures[i].kind == ANL_CAPTURE_BORROW_MUT) return true;
-        if (type_contains_borrow_mut_closure(type->captures[i].type,
+        if (type_contains_borrow_mut_closure(chk, type->captures[i].type,
                                              depth + 1)) {
           return true;
         }
       }
       return false;
     case ANL_SEM_ARRAY:
-      return type_contains_borrow_mut_closure(type->element, depth + 1);
+      return type_contains_borrow_mut_closure(chk, type->element, depth + 1);
     case ANL_SEM_OWN:
     case ANL_SEM_SHARED:
     case ANL_SEM_RESULT:
@@ -321,9 +324,176 @@ static bool type_contains_borrow_mut_closure(const anl_sem_type *type,
     case ANL_SEM_SLICE_MUT:
     case ANL_SEM_PTR:
     case ANL_SEM_PTR_MUT:
-      return type_contains_borrow_mut_closure(type->inner, depth + 1);
+      return type_contains_borrow_mut_closure(chk, type->inner, depth + 1);
+    case ANL_SEM_NAMED: {
+      const anl_named_type *named = type->named;
+      if (chk == NULL || named == NULL || named->kind == ANL_NAMED_OPAQUE ||
+          !is_list(named->decl)) {
+        return false;
+      }
+      const anl_sexpr *decl = named->decl;
+      if (named->kind == ANL_NAMED_STRUCT) {
+        for (size_t i = 3; i < decl->as.list.len; ++i) {
+          const anl_sexpr *field = decl->as.list.items[i];
+          if (!is_form(field, "field") || field->as.list.len != 3) continue;
+          anl_sem_type *ft = NULL;
+          if (anl_check_resolve_unscoped_type(chk, field->as.list.items[2],
+                                              &ft) &&
+              type_contains_borrow_mut_closure(chk, ft, depth + 1)) {
+            return true;
+          }
+        }
+      } else {
+        for (size_t i = 3; i < decl->as.list.len; ++i) {
+          const anl_sexpr *variant = decl->as.list.items[i];
+          if (!is_form(variant, "variant")) continue;
+          for (size_t j = 2; j < variant->as.list.len; ++j) {
+            const anl_sexpr *field = variant->as.list.items[j];
+            if (!is_form(field, "field") || field->as.list.len != 3) continue;
+            anl_sem_type *ft = NULL;
+            if (anl_check_resolve_unscoped_type(chk, field->as.list.items[2],
+                                                &ft) &&
+                type_contains_borrow_mut_closure(chk, ft, depth + 1)) {
+              return true;
+            }
+          }
+        }
+      }
+      return false;
+    }
     default:
       return false;
+  }
+}
+
+static bool type_contains_loan_closure(anl_type_checker *chk,
+                                       const anl_sem_type *type, int depth) {
+  if (type == NULL || depth > 16) return false;
+  switch (type->kind) {
+    case ANL_SEM_CLOSURE:
+    case ANL_SEM_CAPTURE_ENV:
+      for (size_t i = 0; i < type->capture_count; ++i) {
+        if (type->captures[i].kind == ANL_CAPTURE_BORROW ||
+            type->captures[i].kind == ANL_CAPTURE_BORROW_MUT) {
+          return true;
+        }
+        if (type_contains_loan_closure(chk, type->captures[i].type,
+                                       depth + 1)) {
+          return true;
+        }
+      }
+      return false;
+    case ANL_SEM_ARRAY:
+      return type_contains_loan_closure(chk, type->element, depth + 1);
+    case ANL_SEM_OWN:
+    case ANL_SEM_SHARED:
+    case ANL_SEM_RESULT:
+    case ANL_SEM_REF:
+    case ANL_SEM_REF_MUT:
+    case ANL_SEM_SLICE:
+    case ANL_SEM_SLICE_MUT:
+    case ANL_SEM_PTR:
+    case ANL_SEM_PTR_MUT:
+      return type_contains_loan_closure(chk, type->inner, depth + 1);
+    case ANL_SEM_NAMED: {
+      const anl_named_type *named = type->named;
+      if (chk == NULL || named == NULL || named->kind == ANL_NAMED_OPAQUE ||
+          !is_list(named->decl)) {
+        return false;
+      }
+      const anl_sexpr *decl = named->decl;
+      if (named->kind == ANL_NAMED_STRUCT) {
+        for (size_t i = 3; i < decl->as.list.len; ++i) {
+          const anl_sexpr *field = decl->as.list.items[i];
+          if (!is_form(field, "field") || field->as.list.len != 3) continue;
+          anl_sem_type *ft = NULL;
+          if (anl_check_resolve_unscoped_type(chk, field->as.list.items[2],
+                                              &ft) &&
+              type_contains_loan_closure(chk, ft, depth + 1)) {
+            return true;
+          }
+        }
+      } else {
+        for (size_t i = 3; i < decl->as.list.len; ++i) {
+          const anl_sexpr *variant = decl->as.list.items[i];
+          if (!is_form(variant, "variant")) continue;
+          for (size_t j = 2; j < variant->as.list.len; ++j) {
+            const anl_sexpr *field = variant->as.list.items[j];
+            if (!is_form(field, "field") || field->as.list.len != 3) continue;
+            anl_sem_type *ft = NULL;
+            if (anl_check_resolve_unscoped_type(chk, field->as.list.items[2],
+                                                &ft) &&
+                type_contains_loan_closure(chk, ft, depth + 1)) {
+              return true;
+            }
+          }
+        }
+      }
+      return false;
+    }
+    default:
+      return false;
+  }
+}
+
+static size_t type_loan_closure_count(anl_type_checker *chk,
+                                      const anl_sem_type *type, int depth) {
+  if (type == NULL || depth > 16) return 0;
+  switch (type->kind) {
+    case ANL_SEM_CLOSURE:
+      return type_contains_loan_closure(chk, type, 0) ? 1u : 0u;
+    case ANL_SEM_ARRAY: {
+      const size_t n = type->length;
+      const size_t per = type_loan_closure_count(chk, type->element,
+                                                 depth + 1);
+      if (n == 0u || per == 0u) return 0u;
+      if (per > 10000u / n) return 10001u;
+      return per * n;
+    }
+    case ANL_SEM_OWN:
+    case ANL_SEM_SHARED:
+    case ANL_SEM_RESULT:
+      return type_loan_closure_count(chk, type->inner, depth + 1);
+    case ANL_SEM_NAMED: {
+      const anl_named_type *named = type->named;
+      if (chk == NULL || named == NULL || named->kind == ANL_NAMED_OPAQUE ||
+          !is_list(named->decl)) {
+        return 0u;
+      }
+      const anl_sexpr *decl = named->decl;
+      if (named->kind == ANL_NAMED_STRUCT) {
+        size_t total = 0u;
+        for (size_t i = 3; i < decl->as.list.len; ++i) {
+          const anl_sexpr *field = decl->as.list.items[i];
+          if (!is_form(field, "field") || field->as.list.len != 3) continue;
+          anl_sem_type *ft = NULL;
+          if (anl_check_resolve_unscoped_type(chk, field->as.list.items[2],
+                                              &ft)) {
+            total += type_loan_closure_count(chk, ft, depth + 1);
+          }
+        }
+        return total;
+      }
+      size_t best = 0u;
+      for (size_t i = 3; i < decl->as.list.len; ++i) {
+        const anl_sexpr *variant = decl->as.list.items[i];
+        if (!is_form(variant, "variant")) continue;
+        size_t vcount = 0u;
+        for (size_t j = 2; j < variant->as.list.len; ++j) {
+          const anl_sexpr *field = variant->as.list.items[j];
+          if (!is_form(field, "field") || field->as.list.len != 3) continue;
+          anl_sem_type *ft = NULL;
+          if (anl_check_resolve_unscoped_type(chk, field->as.list.items[2],
+                                              &ft)) {
+            vcount += type_loan_closure_count(chk, ft, depth + 1);
+          }
+        }
+        if (vcount > best) best = vcount;
+      }
+      return best;
+    }
+    default:
+      return 0u;
   }
 }
 
@@ -335,21 +505,10 @@ static bool validator_reject_borrow_mut_container(anl_fn_val *fnv,
                                                   const char *message,
                                                   bool report) {
   const anl_sem_type *type = fn_ctx_operand_type(fnv->fc, operand);
-  if (!type_contains_borrow_mut_closure(type, 0)) return true;
-  if (type->kind == ANL_SEM_CLOSURE) return true;
-  if (report) {
-    val_fail(fnv->validator, operand, ANL_DIAG_UNSUPPORTED, "TYPE",
-             message);
+  if (!type_contains_borrow_mut_closure(fnv->validator->checker, type, 0)) {
+    return true;
   }
-  return false;
-}
-
-static bool validator_reject_borrow_mut_arg(anl_fn_val *fnv,
-                                            const anl_sexpr *operand,
-                                            const char *message,
-                                            bool report) {
-  const anl_sem_type *type = fn_ctx_operand_type(fnv->fc, operand);
-  if (!type_contains_borrow_mut_closure(type, 0)) return true;
+  if (type->kind == ANL_SEM_CLOSURE) return true;
   if (report) {
     val_fail(fnv->validator, operand, ANL_DIAG_UNSUPPORTED, "TYPE",
              message);
@@ -1978,6 +2137,48 @@ static const anl_sem_type *expr_sem_type(anl_fn_val *fnv,
     }
     return NULL;
   }
+  if (atom_is(items[0], "variant") && expr->as.list.len == 4) {
+    const anl_sem_type *base = expr_sem_type(fnv, items[1]);
+    while (base != NULL &&
+           (base->kind == ANL_SEM_REF || base->kind == ANL_SEM_REF_MUT)) {
+      base = base->inner;
+    }
+    if (base == NULL || base->kind != ANL_SEM_NAMED || base->named == NULL ||
+        base->named->kind != ANL_NAMED_ENUM ||
+        !is_list(base->named->decl)) {
+      return NULL;
+    }
+    const anl_sexpr *decl = base->named->decl;
+    for (size_t i = 3; i < decl->as.list.len; ++i) {
+      const anl_sexpr *variant = decl->as.list.items[i];
+      if (!is_form(variant, "variant") ||
+          !atoms_equal(variant->as.list.items[1], items[2])) {
+        continue;
+      }
+      for (size_t j = 2; j < variant->as.list.len; ++j) {
+        const anl_sexpr *field = variant->as.list.items[j];
+        if (is_form(field, "field") && field->as.list.len == 3 &&
+            atoms_equal(field->as.list.items[1], items[3])) {
+          anl_sem_type *ft = NULL;
+          if (anl_check_resolve_unscoped_type(fnv->validator->checker,
+                                              field->as.list.items[2],
+                                              &ft)) {
+            return ft;
+          }
+          return NULL;
+        }
+      }
+      return NULL;
+    }
+    return NULL;
+  }
+  if (atom_is(items[0], "result.ok-place") && expr->as.list.len == 2) {
+    const anl_sem_type *base = expr_sem_type(fnv, items[1]);
+    if (base != NULL && base->kind == ANL_SEM_RESULT) {
+      return base->inner;
+    }
+    return NULL;
+  }
   return NULL;
 }
 
@@ -2799,7 +3000,8 @@ static bool type_contains_escaping_region(anl_fn_val *fnv,
 }
 
 static const anl_sexpr *type_first_borrow_region_depth(
-    const anl_sem_type *type, int depth) {
+    anl_fn_val *fnv, const anl_sem_type *type,
+    const anl_named_type **visited, size_t depth) {
   if (type == NULL || depth > 16) return NULL;
   if (type->kind == ANL_SEM_CLOSURE) {
     for (size_t i = 0; i < type->capture_count; ++i) {
@@ -2808,26 +3010,74 @@ static const anl_sexpr *type_first_borrow_region_depth(
           type->captures[i].region != NULL) {
         return type->captures[i].region;
       }
-      const anl_sexpr *r =
-          type_first_borrow_region_depth(type->captures[i].type, depth + 1);
+      const anl_sexpr *r = type_first_borrow_region_depth(
+          fnv, type->captures[i].type, visited, depth + 1);
       if (r != NULL) return r;
     }
     return NULL;
   }
   if (type->kind == ANL_SEM_ARRAY) {
-    return type_first_borrow_region_depth(type->element, depth + 1);
+    return type_first_borrow_region_depth(fnv, type->element, visited,
+                                          depth + 1);
   }
   if (type->kind == ANL_SEM_OWN || type->kind == ANL_SEM_SHARED ||
       type->kind == ANL_SEM_RESULT || type->kind == ANL_SEM_REF ||
       type->kind == ANL_SEM_REF_MUT || type->kind == ANL_SEM_SLICE ||
       type->kind == ANL_SEM_SLICE_MUT) {
-    return type_first_borrow_region_depth(type->inner, depth + 1);
+    return type_first_borrow_region_depth(fnv, type->inner, visited,
+                                          depth + 1);
+  }
+  if (type->kind == ANL_SEM_NAMED) {
+    const anl_named_type *named = type->named;
+    if (named == NULL || named->kind == ANL_NAMED_OPAQUE ||
+        !is_list(named->decl)) {
+      return NULL;
+    }
+    for (size_t i = 0; i < depth && i < 16; ++i) {
+      if (visited[i] == named) return NULL;
+    }
+    if (depth >= 16) return NULL;
+    const anl_named_type *next_visited[16];
+    for (size_t i = 0; i < depth; ++i) next_visited[i] = visited[i];
+    next_visited[depth] = named;
+    const anl_sexpr *decl = named->decl;
+    if (named->kind == ANL_NAMED_STRUCT) {
+      for (size_t i = 3; i < decl->as.list.len; ++i) {
+        const anl_sexpr *field = decl->as.list.items[i];
+        if (!is_form(field, "field") || field->as.list.len != 3) continue;
+        anl_sem_type *ft = NULL;
+        if (anl_check_resolve_unscoped_type(fnv->validator->checker,
+                                            field->as.list.items[2], &ft)) {
+          const anl_sexpr *r = type_first_borrow_region_depth(
+              fnv, ft, next_visited, depth + 1);
+          if (r != NULL) return r;
+        }
+      }
+    } else {
+      for (size_t i = 3; i < decl->as.list.len; ++i) {
+        const anl_sexpr *variant = decl->as.list.items[i];
+        if (!is_form(variant, "variant")) continue;
+        for (size_t j = 2; j < variant->as.list.len; ++j) {
+          const anl_sexpr *field = variant->as.list.items[j];
+          if (!is_form(field, "field") || field->as.list.len != 3) continue;
+          anl_sem_type *ft = NULL;
+          if (anl_check_resolve_unscoped_type(fnv->validator->checker,
+                                              field->as.list.items[2], &ft)) {
+            const anl_sexpr *r = type_first_borrow_region_depth(
+                fnv, ft, next_visited, depth + 1);
+            if (r != NULL) return r;
+          }
+        }
+      }
+    }
   }
   return NULL;
 }
 
-static const anl_sexpr *type_first_borrow_region(const anl_sem_type *type) {
-  return type_first_borrow_region_depth(type, 0);
+static const anl_sexpr *type_first_borrow_region(anl_fn_val *fnv,
+                                                 const anl_sem_type *type) {
+  const anl_named_type *visited[16] = {NULL};
+  return type_first_borrow_region_depth(fnv, type, visited, 0);
 }
 
 static bool check_return_region(anl_fn_val *fnv, const anl_sexpr *term) {
@@ -2840,7 +3090,7 @@ static bool check_return_region(anl_fn_val *fnv, const anl_sexpr *term) {
     return true;
   }
   const anl_sexpr *borrow_region =
-      type_first_borrow_region(fnv->temps[idx].type);
+      type_first_borrow_region(fnv, fnv->temps[idx].type);
   if (borrow_region != NULL) {
     if (borrow_region->kind == ANL_SEXPR_ATOM) {
       char *msg = (char *)anl_arena_alloc(
@@ -3641,65 +3891,83 @@ static const anl_sexpr *form_let_temp(const anl_sexpr *form) {
   return NULL;
 }
 
-static anl_cap_set *cap_set_for_operand(anl_fn_val *fnv,
-                                        const anl_sexpr *operand) {
+static anl_cap_set *cap_set_for_operand_state(anl_fn_val *fnv,
+                                              anl_val_state *state,
+                                              const anl_sexpr *operand) {
+  if (state == NULL || operand == NULL) return NULL;
   if (is_temp_atom(operand)) {
     const size_t ti = find_temp_info(fnv, operand);
-    return ti != (size_t)-1 ? fnv->temps[ti].cap_loans : NULL;
+    return ti != (size_t)-1 && state->temp_caps != NULL
+               ? state->temp_caps[ti]
+               : NULL;
   }
   const size_t li = local_index_for_place(fnv, operand);
-  if (li != (size_t)-1 && fnv->local_cap_loans != NULL) {
-    return fnv->local_cap_loans[li];
+  if (li != (size_t)-1 && state->local_caps != NULL) {
+    return state->local_caps[li];
   }
   return NULL;
 }
 
-static void assign_temp_cap_set(anl_fn_val *fnv, const anl_sexpr *temp,
-                                anl_cap_set *set) {
-  if (set == NULL || temp == NULL) return;
+static void assign_temp_cap_set_state(anl_fn_val *fnv, anl_val_state *state,
+                                      const anl_sexpr *temp,
+                                      anl_cap_set *set) {
+  if (state == NULL || set == NULL || temp == NULL) return;
   const size_t ti = find_temp_info(fnv, temp);
-  if (ti != (size_t)-1) fnv->temps[ti].cap_loans = set;
+  if (ti != (size_t)-1 && state->temp_caps != NULL) {
+    state->temp_caps[ti] = set;
+  }
 }
 
-static bool union_local_cap_set(anl_fn_val *fnv, const anl_sexpr *place,
-                                anl_cap_set *set) {
-  if (set == NULL || !is_atom(place)) return true;
-  const size_t li = local_index_for_place(fnv, place);
-  if (li == (size_t)-1 || fnv->local_cap_loans == NULL) return true;
-  anl_cap_set *old = fnv->local_cap_loans[li];
-  if (old == NULL) {
-    fnv->local_cap_loans[li] = set;
-    return true;
-  }
+static anl_cap_set *cap_set_union_sets(anl_fn_val *fnv, anl_cap_set *a,
+                                       anl_cap_set *b) {
+  if (a == NULL) return b;
+  if (b == NULL || a == b) return a;
   size_t merged[64];
   size_t count = 0u;
-  for (size_t i = 0; i < old->count && count < 64u; ++i) {
-    merged[count++] = old->loans[i];
+  for (size_t i = 0; i < a->count && count < 64u; ++i) {
+    merged[count++] = a->loans[i];
   }
-  for (size_t i = 0; i < set->count && count < 64u; ++i) {
+  for (size_t i = 0; i < b->count && count < 64u; ++i) {
     bool seen = false;
     for (size_t k = 0; k < count; ++k) {
-      if (merged[k] == set->loans[i]) {
+      if (merged[k] == b->loans[i]) {
         seen = true;
         break;
       }
     }
-    if (!seen) merged[count++] = set->loans[i];
+    if (!seen) merged[count++] = b->loans[i];
   }
-  if (count == old->count) return true;
+  if (count == a->count) return a;
+  if (count == b->count) return b;
   anl_cap_set *ns = (anl_cap_set *)val_alloc(fnv->validator, 1u,
                                              sizeof(anl_cap_set),
                                              _Alignof(anl_cap_set));
-  if (ns == NULL) return false;
+  if (ns == NULL) return NULL;
   ns->count = count;
   ns->loans = (size_t *)val_alloc(fnv->validator, count, sizeof(size_t),
                                   _Alignof(size_t));
   if (ns->loans == NULL) {
     val_oom(fnv->validator);
-    return false;
+    return NULL;
   }
   memcpy(ns->loans, merged, count * sizeof(size_t));
-  fnv->local_cap_loans[li] = ns;
+  return ns;
+}
+
+static bool union_local_cap_set_state(anl_fn_val *fnv, anl_val_state *state,
+                                      const anl_sexpr *place,
+                                      anl_cap_set *set) {
+  if (state == NULL || set == NULL) return true;
+  const size_t li = local_index_for_place(fnv, place);
+  if (li == (size_t)-1 || state->local_caps == NULL) return true;
+  anl_cap_set *old = state->local_caps[li];
+  if (old == NULL) {
+    state->local_caps[li] = set;
+    return true;
+  }
+  anl_cap_set *merged = cap_set_union_sets(fnv, old, set);
+  if (merged == NULL) return false;
+  state->local_caps[li] = merged;
   return true;
 }
 
@@ -3712,11 +3980,12 @@ static size_t cap_site_loan_index(anl_fn_val *fnv, const anl_sexpr *cap) {
   return (size_t)-1;
 }
 
-static void collect_cap_loans_expr(anl_fn_val *fnv, const anl_sexpr *expr,
-                                  size_t *loans, size_t *count) {
+static void collect_cap_loans_expr(anl_fn_val *fnv, anl_val_state *state,
+                                  const anl_sexpr *expr, size_t *loans,
+                                  size_t *count) {
   if (expr == NULL || *count >= 64u) return;
   if (is_temp_atom(expr)) {
-    anl_cap_set *set = cap_set_for_operand(fnv, expr);
+    anl_cap_set *set = cap_set_for_operand_state(fnv, state, expr);
     if (set == NULL) return;
     for (size_t i = 0; i < set->count && *count < 64u; ++i) {
       bool seen = false;
@@ -3732,7 +4001,7 @@ static void collect_cap_loans_expr(anl_fn_val *fnv, const anl_sexpr *expr,
   }
   if (!is_list(expr)) return;
   for (size_t i = 1; i < expr->as.list.len; ++i) {
-    collect_cap_loans_expr(fnv, expr->as.list.items[i], loans, count);
+    collect_cap_loans_expr(fnv, state, expr->as.list.items[i], loans, count);
   }
 }
 
@@ -3760,6 +4029,73 @@ static void deactivate_cap_set(anl_val_state *state, anl_cap_set *set) {
   }
 }
 
+static size_t root_local_for_place_index(anl_fn_val *fnv, size_t place_idx) {
+  if (fnv->root_places == NULL || place_idx >= fnv->place_count) {
+    return (size_t)-1;
+  }
+  for (size_t li = 0; li < fnv->local_count; ++li) {
+    const size_t ri = fnv->root_places[li];
+    if (ri >= fnv->place_count) continue;
+    if (key_is_prefix(fnv->places[ri].key, fnv->places[ri].len,
+                      fnv->places[place_idx].key,
+                      fnv->places[place_idx].len)) {
+      return li;
+    }
+  }
+  return (size_t)-1;
+}
+
+/* Move ownership of the exclusive capture loans carried by a moved value to
+ * its result temporary.  Whole-value moves always transfer every loan;
+ * projection/element moves transfer only when the moved subvalue holds all
+ * borrow-mut closure values of its aggregate, otherwise the split is
+ * rejected rather than releasing another field's loan early. */
+static bool transfer_move_cap_loans(anl_fn_val *fnv, anl_val_state *state,
+                                    const anl_sexpr *operand,
+                                    const anl_sexpr *rt, bool report,
+                                    const anl_sexpr *at) {
+  if (rt == NULL || state == NULL) return true;
+  const anl_sem_type *op_type = expr_sem_type(fnv, operand);
+  const size_t op_count = type_loan_closure_count(
+      fnv->validator->checker, op_type, 0);
+  if (op_count == 0u) return true;
+  size_t li = (size_t)-1;
+  if (is_list(operand) && is_form(operand, "deref")) {
+    anl_deref_target target;
+    if (!resolve_deref_move_target(fnv, operand, &target) ||
+        target.place_index == (size_t)-1) {
+      return true;
+    }
+    li = root_local_for_place_index(fnv, target.place_index);
+  } else {
+    li = local_index_for_place(fnv, operand);
+  }
+  if (li == (size_t)-1 || state->local_caps == NULL) return true;
+  anl_cap_set *set = state->local_caps[li];
+  if (set == NULL) return true;
+  const size_t local_count = type_loan_closure_count(
+      fnv->validator->checker, fnv->locals[li].type, 0);
+  if (local_count > op_count) {
+    if (type_contains_borrow_mut_closure(fnv->validator->checker, op_type,
+                                         0)) {
+      if (report) {
+        val_fail(fnv->validator, at, ANL_DIAG_UNSUPPORTED, "TYPE",
+                 "moving a borrow-mut closure out of an aggregate holding "
+                 "multiple borrow-mut closures is not supported in this "
+                 "version");
+      }
+      return false;
+    }
+    /* Preserve legacy shared-borrow projection behavior. */
+    assign_temp_cap_set_state(fnv, state, rt, set);
+    return true;
+  }
+  if (local_count != op_count) return true;
+  assign_temp_cap_set_state(fnv, state, rt, set);
+  state->local_caps[li] = NULL;
+  return true;
+}
+
 static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
                         size_t instr_index, anl_val_state *state, bool report) {
   const anl_sexpr *op = instruction_op_form(form);
@@ -3780,20 +4116,30 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     return true;
   }
 
-  if ((atom_is(head, "copy") || atom_is(head, "move")) && len == 2u) {
+  if (atom_is(head, "copy") && len == 2u) {
     const anl_sexpr *rt = form_let_temp(form);
     if (rt != NULL) {
-      assign_temp_cap_set(fnv, rt, cap_set_for_operand(fnv, items[1]));
+      assign_temp_cap_set_state(fnv, state, rt,
+                                cap_set_for_operand_state(fnv, state,
+                                                          items[1]));
+    }
+  } else if (atom_is(head, "move") && len == 2u) {
+    const anl_sexpr *rt = form_let_temp(form);
+    if (!transfer_move_cap_loans(fnv, state, items[1], rt, report, op)) {
+      return false;
     }
   } else if (atom_is(head, "store") && len == 3u) {
-    if (!union_local_cap_set(fnv, items[1],
-                             cap_set_for_operand(fnv, items[2]))) {
+    if (!union_local_cap_set_state(fnv, state, items[1],
+                                   cap_set_for_operand_state(fnv, state,
+                                                             items[2]))) {
       return false;
     }
   } else if (atom_is(head, "closure.make") && len == 3u) {
     const anl_sexpr *rt = form_let_temp(form);
     if (rt != NULL) {
-      assign_temp_cap_set(fnv, rt, cap_set_for_operand(fnv, items[1]));
+      assign_temp_cap_set_state(fnv, state, rt,
+                                cap_set_for_operand_state(fnv, state,
+                                                          items[1]));
     }
   } else if ((atom_is(head, "make.struct") || atom_is(head, "make.enum") ||
               atom_is(head, "make.array")) && len >= 3u) {
@@ -3801,12 +4147,12 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     if (rt != NULL) {
       size_t agg_loans[64];
       size_t agg_count = 0u;
-      collect_cap_loans_expr(fnv, op, agg_loans, &agg_count);
+      collect_cap_loans_expr(fnv, state, op, agg_loans, &agg_count);
       if (agg_count > 0u) {
         anl_cap_set *set = make_cap_set(fnv->validator, agg_loans,
                                         agg_count);
         if (set == NULL) return false;
-        assign_temp_cap_set(fnv, rt, set);
+        assign_temp_cap_set_state(fnv, state, rt, set);
       }
     }
   }
@@ -3966,7 +4312,8 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
       }
       const anl_sexpr *place = cap->as.list.items[want - 1u];
       const anl_sem_type *place_type = fn_ctx_operand_type(fnv->fc, place);
-      if (type_contains_borrow_mut_closure(place_type, 0) &&
+      if (type_contains_borrow_mut_closure(fnv->validator->checker,
+                                           place_type, 0) &&
           !(is_move && place_type != NULL &&
             place_type->kind == ANL_SEM_CLOSURE)) {
         if (report) {
@@ -4001,7 +4348,8 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
         }
       }
       if ((is_move || is_copy) && place != NULL) {
-        anl_cap_set *op_caps = cap_set_for_operand(fnv, place);
+        anl_cap_set *op_caps =
+            cap_set_for_operand_state(fnv, state, place);
         if (op_caps != NULL) {
           for (size_t oi = 0; oi < op_caps->count && oi < 256u; ++oi) {
             const size_t loan = op_caps->loans[oi];
@@ -4032,7 +4380,7 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
                                        sizeof(size_t), _Alignof(size_t));
       if (set->loans == NULL) return false;
       memcpy(set->loans, env_loans, env_loan_count * sizeof(size_t));
-      assign_temp_cap_set(fnv, rt, set);
+      assign_temp_cap_set_state(fnv, state, rt, set);
     }
     return true;
   }
@@ -4164,10 +4512,13 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
       if (!consume_temp_operand(fnv, state, items[i], report)) {
         return false;
       }
-      deactivate_cap_set(state, cap_set_for_operand(fnv, items[i]));
+      deactivate_cap_set(state,
+                         cap_set_for_operand_state(fnv, state, items[i]));
       if (is_temp_atom(items[i])) {
         const size_t ati = find_temp_info(fnv, items[i]);
-        if (ati != (size_t)-1) fnv->temps[ati].cap_loans = NULL;
+        if (ati != (size_t)-1 && state->temp_caps != NULL) {
+          state->temp_caps[ati] = NULL;
+        }
       }
     }
     return true;
@@ -4176,12 +4527,13 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
   if (atom_is(head, "closure.drop")) {
     if (len != 2u) return true;
     const anl_sexpr *operand = items[1];
-    anl_cap_set *drop_set = cap_set_for_operand(fnv, operand);
+    anl_cap_set *drop_set =
+        cap_set_for_operand_state(fnv, state, operand);
     deactivate_cap_set(state, drop_set);
     if (!is_temp_atom(operand)) {
       const size_t dli = local_index_for_place(fnv, operand);
-      if (dli != (size_t)-1 && fnv->local_cap_loans != NULL) {
-        fnv->local_cap_loans[dli] = NULL;
+      if (dli != (size_t)-1 && state->local_caps != NULL) {
+        state->local_caps[dli] = NULL;
       }
     }
     if (is_temp_atom(operand)) {
@@ -4422,6 +4774,15 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
       if (!check_handle_loan_conflict(fnv, state, operand, report, op)) {
         return false;
       }
+      {
+        anl_cap_set *drop_caps =
+            cap_set_for_operand_state(fnv, state, operand);
+        deactivate_cap_set(state, drop_caps);
+        const size_t dti = find_temp_info(fnv, operand);
+        if (dti != (size_t)-1 && state->temp_caps != NULL) {
+          state->temp_caps[dti] = NULL;
+        }
+      }
       return consume_temp_operand(fnv, state, operand, report);
     }
     if (!check_access_conflict(fnv, state, operand, true, report)) {
@@ -4462,11 +4823,12 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
         return false;
       }
     }
-    deactivate_cap_set(state, cap_set_for_operand(fnv, operand));
+    deactivate_cap_set(state,
+                       cap_set_for_operand_state(fnv, state, operand));
     {
       const size_t dli = local_index_for_place(fnv, operand);
-      if (dli != (size_t)-1 && fnv->local_cap_loans != NULL) {
-        fnv->local_cap_loans[dli] = NULL;
+      if (dli != (size_t)-1 && state->local_caps != NULL) {
+        state->local_caps[dli] = NULL;
       }
     }
     place_set_subtree(fnv, state, index, ANL_PLACE_MOVED);
@@ -4862,14 +5224,6 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     for (size_t i = start; i < len; ++i) {
       const anl_sexpr *field = items[i];
       if (is_list(field) && field->as.list.len == 3 &&
-          !validator_reject_borrow_mut_arg(
-              fnv, field->as.list.items[2],
-              "borrow-mut closures cannot be stored in aggregates in this "
-              "version",
-              report)) {
-        return false;
-      }
-      if (is_list(field) && field->as.list.len == 3 &&
           !consume_temp_operand(fnv, state, field->as.list.items[2],
                                 report)) {
         return false;
@@ -4886,13 +5240,6 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
   if (atom_is(head, "make.array")) {
     bool tainted = false;
     for (size_t i = 2; i < len; ++i) {
-      if (!validator_reject_borrow_mut_arg(
-              fnv, items[i],
-              "borrow-mut closures cannot be stored in aggregates in this "
-              "version",
-              report)) {
-        return false;
-      }
       if (!consume_temp_operand(fnv, state, items[i], report)) {
         return false;
       }
@@ -4917,10 +5264,13 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
       if (!consume_temp_operand(fnv, state, items[i], report)) {
         return false;
       }
-      deactivate_cap_set(state, cap_set_for_operand(fnv, items[i]));
+      deactivate_cap_set(state,
+                         cap_set_for_operand_state(fnv, state, items[i]));
       if (is_temp_atom(items[i])) {
         const size_t ati = find_temp_info(fnv, items[i]);
-        if (ati != (size_t)-1) fnv->temps[ati].cap_loans = NULL;
+        if (ati != (size_t)-1 && state->temp_caps != NULL) {
+          state->temp_caps[ati] = NULL;
+        }
       }
       if (temp_is_frame_tainted(fnv, items[i])) {
         arg_tainted = true;
@@ -4956,10 +5306,13 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
       if (!consume_temp_operand(fnv, state, items[i], report)) {
         return false;
       }
-      deactivate_cap_set(state, cap_set_for_operand(fnv, items[i]));
+      deactivate_cap_set(state,
+                         cap_set_for_operand_state(fnv, state, items[i]));
       if (is_temp_atom(items[i])) {
         const size_t ati = find_temp_info(fnv, items[i]);
-        if (ati != (size_t)-1) fnv->temps[ati].cap_loans = NULL;
+        if (ati != (size_t)-1 && state->temp_caps != NULL) {
+          state->temp_caps[ati] = NULL;
+        }
       }
     }
     return true;
@@ -6129,6 +6482,16 @@ static anl_val_state *state_alloc(anl_fn_val *fnv) {
         fnv->validator, fnv->fact_words, sizeof(uint64_t),
         _Alignof(uint64_t));
   }
+  if (fnv->local_count > 0) {
+    state->local_caps = (anl_cap_set **)val_alloc(
+        fnv->validator, fnv->local_count, sizeof(anl_cap_set *),
+        _Alignof(anl_cap_set *));
+  }
+  if (fnv->temp_count > 0) {
+    state->temp_caps = (anl_cap_set **)val_alloc(
+        fnv->validator, fnv->temp_count, sizeof(anl_cap_set *),
+        _Alignof(anl_cap_set *));
+  }
   if ((fnv->place_count > 0 && state->places == NULL) ||
       (fnv->loan_count > 0 && state->loans == NULL) ||
       (fnv->region_count > 0 && state->regions == NULL) ||
@@ -6136,9 +6499,19 @@ static anl_val_state *state_alloc(anl_fn_val *fnv) {
       (fnv->local_count > 0 && state->local_taint == NULL) ||
       (fnv->temp_count > 0 && state->temp_prov == NULL) ||
       (fnv->local_count > 0 && state->local_prov == NULL) ||
+      (fnv->local_count > 0 && state->local_caps == NULL) ||
+      (fnv->temp_count > 0 && state->temp_caps == NULL) ||
       (fnv->fact_words > 0 &&
        (state->facts_true == NULL || state->facts_false == NULL))) {
     return NULL;
+  }
+  if (fnv->local_count > 0) {
+    memset(state->local_caps, 0,
+           fnv->local_count * sizeof(anl_cap_set *));
+  }
+  if (fnv->temp_count > 0) {
+    memset(state->temp_caps, 0,
+           fnv->temp_count * sizeof(anl_cap_set *));
   }
   for (size_t i = 0; i < fnv->temp_count; ++i) {
     state->temp_prov[i] = prov_unknown();
@@ -6183,6 +6556,14 @@ static anl_val_state *state_copy(anl_fn_val *fnv, const anl_val_state *source) {
            fnv->fact_words * sizeof(uint64_t));
     memcpy(copy->facts_false, source->facts_false,
            fnv->fact_words * sizeof(uint64_t));
+  }
+  if (fnv->local_count > 0) {
+    memcpy(copy->local_caps, source->local_caps,
+           fnv->local_count * sizeof(anl_cap_set *));
+  }
+  if (fnv->temp_count > 0) {
+    memcpy(copy->temp_caps, source->temp_caps,
+           fnv->temp_count * sizeof(anl_cap_set *));
   }
   return copy;
 }
@@ -6256,6 +6637,25 @@ static bool state_join_into(anl_fn_val *const fnv, anl_val_state *destination,
     if (destination->local_taint[i] != joined) {
       destination->local_taint[i] = joined;
       changed = true;
+    }
+    if (fnv->local_cap_loans != NULL && destination->local_caps != NULL &&
+        source->local_caps != NULL) {
+      anl_cap_set *merged = cap_set_union_sets(
+          fnv, destination->local_caps[i], source->local_caps[i]);
+      if (merged != destination->local_caps[i]) {
+        destination->local_caps[i] = merged;
+        changed = true;
+      }
+    }
+  }
+  for (size_t i = 0; i < fnv->temp_count; ++i) {
+    if (destination->temp_caps != NULL && source->temp_caps != NULL) {
+      anl_cap_set *merged = cap_set_union_sets(
+          fnv, destination->temp_caps[i], source->temp_caps[i]);
+      if (merged != destination->temp_caps[i]) {
+        destination->temp_caps[i] = merged;
+        changed = true;
+      }
     }
   }
   for (size_t i = 0; i < fnv->temp_count; ++i) {

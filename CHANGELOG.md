@@ -11,6 +11,34 @@ conventional commit subjects.
 
 ### Added
 
+- Local aggregate storage of mutable-borrow closure S3b-e slice
+  (`docs/CLOSURES.md`, `make closures-borrow-mut-aggregate-test` /
+  `tests/closures_borrow_mut_aggregate_smoke.py`, marker
+  `CLOSURES_BORROW_MUT_AGGREGATE_OK`): `(borrow-mut NAME)` closures can now be
+  stored in local struct fields, enum payloads and fixed arrays and consumed
+  through the aggregate. Exclusive source loans transfer to the aggregate value
+  (frontend `borrowed_sources` and validator per-CFG-state `cap_loans`), stay
+  enforced while the aggregate is alive, and end when the aggregate is dropped
+  or consumed, after which the source is reusable. Supported paths include
+  `(get h f)`, struct/enum `match` field bindings and wildcards, fixed-array
+  `with-slice-mut`/`with-index-mut` extraction, field `call.fn` and passing a
+  field closure to top-level functions, explicit/automatic aggregate drop with
+  recursive closure environment release, `set` replacement, branch/loop local
+  aggregates, mixed captures, nested outer closures in aggregates and import
+  rewriting. Negative cases keep stable diagnostics for source access or a
+  second exclusive capture while the aggregate lives, double drop/use after
+  move, aggregate return escape (struct/enum/array), extracting one of multiple
+  captured closures, by-value/move aggregate captures in closures, aggregate
+  call arguments, match/slice result closure escapes and lifted-body nested
+  `(borrow-mut x)` construction; Core `.anlir` positives/negatives, dual-backend
+  parity, ASan/LSan and deterministic IR/no-closure byte stability are covered.
+  The interpreter's `move` now clears the moved source slot to match LLVM
+  partial-move drop semantics. S3b-a/S3b-b/S3b-d gates convert their old
+  aggregate-storage rejections into dual-backend positives and add replacement
+  negatives; `docs/ANL_FORMAT.md`, `docs/CORE_IR.md`, `docs/CORE_TEXT.md`,
+  `docs/VALIDATOR.md`, `docs/LLVM_BACKEND.md`, `docs/AI_TOOLING.md`,
+  `docs/LANGUAGE_COMPLETION.md`, `scripts/check_sync.py`, CI, docs-drift
+  expectations and skill docs are updated.
 - Offline C header bindgen aggregates and typedefs (ABI-01 / issue #109;
   `src/ffi/bindgen.c`, `src/ffi/ffi.c`, `tests/bindgen_smoke.py`): `anlangc
   bindgen` now resolves chained `typedef` aliases (scalars, pointers,

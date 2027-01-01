@@ -12,11 +12,14 @@ Covers:
   drop, triple move-chain nesting, unsafe outer closures, outer closure
   passing across synchronous function boundaries (S3b-b interaction) and
   import rewriting;
+- S3b-e aggregate storage of the nested outer closure (struct field, enum
+  payload, fixed array) with call/drop/field extraction ending the source loan;
 - stable rejections for inner nested `(borrow-mut x)` construction inside a
   lift body, use-after-move/double drop of the outer or inner closure, source
   read/write/drop/move/shared-borrow/new-loan conflicts while the outer
   closure is alive, returning/parameter escape of the outer closure,
-  aggregate (struct/enum/array) storage, non-Copy move-out/drop/capture-as-
+  aggregate survival conflicts (source access while aggregate alive, double
+  drop, aggregate return escape), non-Copy move-out/drop/capture-as-
   value of the moved inner capture, missing alloc on outer construction,
   unsafe call context and capture-by-borrow/bare-copy of an outer closure;
 - direct `.anlir` positives and Core negatives (outer flattening, source
@@ -399,6 +402,73 @@ def test_positive_nested():
     (return v)))
 ''', expected_ret=3)
 
+    # S3b-e: nested outer closure stored in local aggregates (struct field,
+    # enum payload, fixed array) pauses the source loan until the aggregate is
+    # dropped/consumed, then the source is reusable.
+    outer_type = ("(closure (params) (ret u32) (effects) (captures (move "
+                  "(closure (regions r) (params) (ret u32) (effects) "
+                  "(captures (borrow-mut r u32))))))")
+    check_positive_dual("nested_outer_aggregate_struct", f'''(anl 1
+  (module smoke.bd_pos_agg_struct)
+  (type struct Holder (field g {outer_type}))
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (write x (add (deref x) (const u32 4)))
+              (return (deref x))))
+    (let g (closure (params) (ret u32) (effects) (captures (move f))
+              (let r (call.fn f))
+              (return r)))
+    (let h (make Holder (field g g)))
+    (let a (call.fn (get h g)))
+    (let b (call.fn (get h g)))
+    (drop h)
+    (set x (const u32 100))
+    (return (add a (add b x)))))
+''', expected_ret=114)
+
+    check_positive_dual("nested_outer_aggregate_enum", f'''(anl 1
+  (module smoke.bd_pos_agg_enum)
+  (type enum E (variant a (field g {outer_type})))
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (write x (add (deref x) (const u32 4)))
+              (return (deref x))))
+    (let g (closure (params) (ret u32) (effects) (captures (move f))
+              (let r (call.fn f))
+              (return r)))
+    (let e (make E a (field g g)))
+    (let r (match e
+             (a g2) (do (let v (call.fn g2)) (drop g2) v)))
+    (set x (const u32 100))
+    (return (add r x))))
+''', expected_ret=105)
+
+    check_positive_dual("nested_outer_aggregate_array", f'''(anl 1
+  (module smoke.bd_pos_agg_array)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (write x (add (deref x) (const u32 4)))
+              (return (deref x))))
+    (let g (closure (params) (ret u32) (effects) (captures (move f))
+              (let r (call.fn f))
+              (return r)))
+    (let a (array {outer_type} g))
+    (let v (with-slice-mut a 0 1 s
+      (with-index-mut s (const u64 0) (r)
+        (do
+          (let h (deref r))
+          (let z (call.fn h))
+          (drop h)
+          z)
+        (const u32 0))))
+    (drop a)
+    (set x (const u32 100))
+    (return (add v x))))
+''', expected_ret=105)
+
     # Import rewrite: imported module constructs/calls/drops a nested outer
     # closure capturing a borrow-mut closure.
     d = TMP / "import_case"
@@ -682,8 +752,24 @@ def test_negative_nested():
     outer_type = ("(closure (params) (ret u32) (effects) (captures (move "
                   "(closure (regions r) (params) (ret u32) (effects) "
                   "(captures (borrow-mut r u32))))))")
-    expect_reject("nested_outer_aggregate_struct", f'''(anl 1
-  (module smoke.bdn_neg_agg_struct)
+    expect_reject("nested_outer_aggregate_source_conflict", f'''(anl 1
+  (module smoke.bdn_neg_agg_src)
+  (type struct Holder (field g {outer_type}))
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (return (deref x))))
+    (let g (closure (params) (ret u32) (effects) (captures (move f))
+              (let r (call.fn f))
+              (return r)))
+    (let h (make Holder (field g g)))
+    (let y x)
+    (drop h)
+    (return y)))
+''', "E_LOAN_CONFLICT", "ANL", "place conflicts with an active loan")
+
+    expect_reject("nested_outer_aggregate_double_drop", f'''(anl 1
+  (module smoke.bdn_neg_agg_dd)
   (type struct Holder (field g {outer_type}))
   (fn main (params) (ret u32) (effects alloc)
     (let x (const u32 1))
@@ -694,40 +780,24 @@ def test_negative_nested():
               (return r)))
     (let h (make Holder (field g g)))
     (drop h)
+    (drop h)
     (return (const u32 0))))
-''', "E_UNSUPPORTED", "TYPE",
-       "borrow-mut closures cannot be stored in aggregates in this version")
+''', "E_INIT_READ", "V1", "use of moved local")
 
-    expect_reject("nested_outer_aggregate_enum", f'''(anl 1
-  (module smoke.bdn_neg_agg_enum)
-  (type enum E (variant A (field g {outer_type})))
-  (fn main (params) (ret u32) (effects alloc)
+    expect_reject("nested_outer_aggregate_return_escape", f'''(anl 1
+  (module smoke.bdn_neg_agg_escape)
+  (type struct Holder (field g {outer_type}))
+  (fn make (params) (ret Holder) (effects alloc)
     (let x (const u32 1))
     (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
               (return (deref x))))
     (let g (closure (params) (ret u32) (effects) (captures (move f))
               (let r (call.fn f))
               (return r)))
-    (let e (make E A (field g g)))
-    (drop e)
-    (return (const u32 0))))
-''', "E_UNSUPPORTED", "TYPE",
-       "borrow-mut closures cannot be stored in aggregates in this version")
-
-    expect_reject("nested_outer_aggregate_array", f'''(anl 1
-  (module smoke.bdn_neg_agg_array)
-  (fn main (params) (ret u32) (effects alloc)
-    (let x (const u32 1))
-    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
-              (return (deref x))))
-    (let g (closure (params) (ret u32) (effects) (captures (move f))
-              (let r (call.fn f))
-              (return r)))
-    (let a (array {outer_type} g))
-    (drop a)
-    (return (const u32 0))))
-''', "E_UNSUPPORTED", "TYPE",
-       "borrow-mut closures cannot be stored in aggregates in this version")
+    (return (make Holder (field g g))))
+  (fn main (params) (ret u32) (effects abort) (abort)))
+''', "E_REGION_ESCAPE", "REGION",
+       "closure escapes captured region r")
 
     expect_reject("nested_outer_inner_capture_drop", '''(anl 1
   (module smoke.bdn_neg_drop_cap)

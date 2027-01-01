@@ -55,6 +55,7 @@ typedef struct anl_var {
   bool is_borrow_mut_capture;
   size_t capture_slot;
   size_t borrow_source;
+  size_t place_owner;
   size_t borrow_loan_count;
   size_t borrow_mut_loan_count;
   size_t borrowed_source_count;
@@ -3668,8 +3669,22 @@ static const anl_sexpr *type_first_borrow_closure_region(anl_ctx *ctx,
                                                          int depth) {
   if (t == NULL || depth > 8) return NULL;
   if (is_atom(t)) {
-    const anl_sexpr *decl = find_type_decl(ctx, t);
-    if (decl == NULL) return NULL;
+    const anl_sexpr *decl = find_any_type_decl(ctx, t);
+    if (decl == NULL || decl->as.list.len < 3u) return NULL;
+    if (atom_is(decl->as.list.items[1], "enum")) {
+      for (size_t i = 3u; i < decl->as.list.len; ++i) {
+        const anl_sexpr *variant = decl->as.list.items[i];
+        if (!is_form(variant, "variant")) continue;
+        for (size_t j = 2u; j < variant->as.list.len; ++j) {
+          const anl_sexpr *field = variant->as.list.items[j];
+          if (!is_form(field, "field") || field->as.list.len != 3u) continue;
+          const anl_sexpr *r = type_first_borrow_closure_region(
+              ctx, field->as.list.items[2], depth + 1);
+          if (r != NULL) return r;
+        }
+      }
+      return NULL;
+    }
     for (size_t i = 3; i < decl->as.list.len; ++i) {
       const anl_sexpr *field = decl->as.list.items[i];
       if (!is_form(field, "field") || field->as.list.len != 3u) continue;
@@ -3751,6 +3766,71 @@ static bool type_contains_borrow_mut_closure(anl_ctx *ctx,
   return false;
 }
 
+static size_t atom_decimal_size(const anl_sexpr *t) {
+  if (!is_atom(t) || t->as.atom.len == 0) return 0;
+  size_t v = 0;
+  for (size_t i = 0; i < t->as.atom.len; ++i) {
+    const char c = t->as.atom.data[i];
+    if (c < '0' || c > '9') return 0;
+    if (v > 10000u) return 10001u;
+    v = v * 10u + (size_t)(c - '0');
+  }
+  return v;
+}
+
+/* Number of top-level borrow-mut closure values stored in a type.  A closure
+ * value counts once even when it nests another borrow-mut closure by move;
+ * struct fields sum, arrays multiply by the fixed length and enum variants
+ * take the maximum active payload count.  Used to decide whether a move out
+ * of an aggregate transfers all capture loans owned by that aggregate. */
+static size_t type_borrow_mut_closure_count(anl_ctx *ctx,
+                                            const anl_sexpr *t, int depth) {
+  if (ctx == NULL || t == NULL || depth > 8) return 0;
+  if (is_atom(t)) {
+    const anl_sexpr *decl = find_any_type_decl(ctx, t);
+    if (decl == NULL || decl->as.list.len < 3u) return 0;
+    const bool is_enum = atom_is(decl->as.list.items[1], "enum");
+    size_t total = 0;
+    if (is_enum) {
+      for (size_t i = 3u; i < decl->as.list.len; ++i) {
+        const anl_sexpr *variant = decl->as.list.items[i];
+        if (!is_form(variant, "variant")) continue;
+        size_t vcount = 0;
+        for (size_t j = 2u; j < variant->as.list.len; ++j) {
+          const anl_sexpr *f = variant->as.list.items[j];
+          if (is_form(f, "field") && f->as.list.len == 3u) {
+            vcount += type_borrow_mut_closure_count(ctx, f->as.list.items[2],
+                                                    depth + 1);
+          }
+        }
+        if (vcount > total) total = vcount;
+      }
+      return total;
+    }
+    for (size_t i = 3u; i < decl->as.list.len; ++i) {
+      const anl_sexpr *field = decl->as.list.items[i];
+      if (is_form(field, "field") && field->as.list.len == 3u) {
+        total += type_borrow_mut_closure_count(ctx, field->as.list.items[2],
+                                               depth + 1);
+      }
+    }
+    return total;
+  }
+  if (!is_list(t) || t->as.list.len == 0u) return 0;
+  if (is_form(t, "closure")) {
+    return type_contains_borrow_mut_closure(ctx, t, 0) ? 1u : 0u;
+  }
+  if (is_form(t, "array") && t->as.list.len == 3u) {
+    const size_t n = atom_decimal_size(t->as.list.items[2]);
+    const size_t per =
+        type_borrow_mut_closure_count(ctx, t->as.list.items[1], depth + 1);
+    if (n == 0 || per == 0) return 0;
+    if (per > 10000u / n) return 10001u;
+    return per * n;
+  }
+  return 0;
+}
+
 static bool reject_nested_borrow_mut_call_arg(anl_ctx *ctx,
                                               const anl_sexpr *arg_type,
                                               const anl_sexpr *at) {
@@ -3824,6 +3904,7 @@ static bool add_var(anl_fn_gen *g, const anl_sexpr *name, const anl_sexpr *type)
   g->vars[g->var_count].is_borrow_mut_capture = false;
   g->vars[g->var_count].capture_slot = 0;
   g->vars[g->var_count].borrow_source = (size_t)-1;
+  g->vars[g->var_count].place_owner = (size_t)-1;
   g->vars[g->var_count].borrow_loan_count = 0;
   g->vars[g->var_count].borrow_mut_loan_count = 0;
   g->vars[g->var_count].borrowed_source_count = 0;
@@ -3858,6 +3939,7 @@ static bool add_temp_var(anl_fn_gen *g, const anl_sexpr *name,
   g->vars[g->var_count].is_borrow_mut_capture = false;
   g->vars[g->var_count].capture_slot = 0;
   g->vars[g->var_count].borrow_source = (size_t)-1;
+  g->vars[g->var_count].place_owner = (size_t)-1;
   g->vars[g->var_count].borrow_loan_count = 0;
   g->vars[g->var_count].borrow_mut_loan_count = 0;
   g->vars[g->var_count].borrowed_source_count = 0;
@@ -3919,6 +4001,20 @@ static void take_temp_borrow(anl_fn_gen *g, size_t temp_id,
   }
   *out_count = n;
   rec->source_count = 0u;
+}
+
+static void append_temp_borrows(anl_fn_gen *g, size_t temp_id,
+                                size_t *sources, bool *muts,
+                                size_t *count) {
+  anl_temp_borrow *rec = find_temp_borrow(g, temp_id);
+  if (rec == NULL) return;
+  for (size_t i = 0; i < rec->source_count &&
+                     *count < ANL_MAX_CLOSURE_CAPTURES;
+       ++i) {
+    sources[*count] = rec->sources[i];
+    muts[*count] = rec->sources_mut[i];
+    *count += 1u;
+  }
 }
 
 static bool assign_var_borrows(anl_fn_gen *g, size_t temp_id, anl_var *dest) {
@@ -11296,6 +11392,7 @@ static bool lower_match_expr(anl_fn_gen *g, const anl_sexpr *expr,
   }
   bool hidden_added = false;
   const anl_sexpr *result_type = NULL;
+  const size_t match_var_base = g->var_count;
   const char *type_err =
       edecl != NULL ? "enum match branches have different types"
                     : "match branches have different types";
@@ -11310,6 +11407,11 @@ static bool lower_match_expr(anl_fn_gen *g, const anl_sexpr *expr,
         !emit_block_line(g, "(store $%.*s %%%zu)",
                          (int)slot_decl->as.atom.len,
                          slot_decl->as.atom.data, scrut_temp)) {
+      return false;
+    }
+    if (!add_var(g, slot_decl, scrut_type) ||
+        !assign_var_borrows(g, scrut_temp,
+                            &g->vars[g->var_count - 1u])) {
       return false;
     }
     const anl_sexpr *slot_place = make_dollar_atom(g, slot_decl);
@@ -11420,6 +11522,16 @@ static bool lower_match_expr(anl_fn_gen *g, const anl_sexpr *expr,
 
   if (!hidden_added || result_type == NULL) {
     return fail(g->ctx, expr, "match has no branches");
+  }
+  if (result_type != NULL &&
+      type_contains_borrow_mut_closure(g->ctx, result_type, 0)) {
+    return fail_code(g->ctx, expr, ANL_DIAG_UNSUPPORTED, "TYPE",
+                     "returning borrow-mut closures from match expressions "
+                     "is not supported in this version");
+  }
+  if (g->var_count > match_var_base) {
+    release_var_borrows(g, &g->vars[match_var_base]);
+    g->var_count = match_var_base;
   }
   if (!start_block(g, "mj%zu", id)) {
     return false;
@@ -12436,6 +12548,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
         !atom_is(var->type->as.list.items[0], "array")) {
       return fail(g->ctx, items[1], "slice requires an array variable");
     }
+    const size_t slice_source_index = (size_t)(var - g->vars);
     const anl_sexpr *elem = var->type->as.list.items[1];
     const bool is_mut = atom_is(head, "with-slice-mut");
     const anl_sexpr *start_type = NULL;
@@ -12503,10 +12616,16 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
       return false;
     }
     anl_var *slice_var = &g->vars[g->var_count - 1u];
+    slice_var->place_owner = slice_source_index;
     const anl_sexpr *body_type = NULL;
     size_t body_temp = 0;
     if (!lower_expr(g, items[5], &body_type, &body_temp)) {
       return false;
+    }
+    if (type_contains_borrow_mut_closure(g->ctx, body_type, 0)) {
+      return fail_code(g->ctx, expr, ANL_DIAG_UNSUPPORTED, "TYPE",
+                       "extracting borrow-mut closures from slice expressions "
+                       "is not supported in this version");
     }
     if (!emit_block_line(g, "(loan.end !l%zu)", loan_id)) {
       return false;
@@ -12602,6 +12721,9 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
         type_is_copy_expr(inner) ||
         type_expr_mentions_params(inner, g->ctx->cur_type_params) ||
         (g->ctx->allow_self_type && atom_is(inner, "Self"));
+    anl_var *deref_owner = NULL;
+    const size_t inner_bmut_count =
+        maybe_copy ? 0u : type_borrow_mut_closure_count(g->ctx, inner, 0);
     if (!type_is_copy_expr(inner) && is_atom(items[1])) {
       anl_var *ref = find_var(g, items[1]);
       if (ref != NULL && ref->is_temp &&
@@ -12609,10 +12731,30 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
           ref->borrow_source < g->var_count) {
         g->vars[ref->borrow_source].consumed = true;
       }
+      if (ref != NULL && ref->place_owner != (size_t)-1 &&
+          ref->place_owner < g->var_count) {
+        deref_owner = &g->vars[ref->place_owner];
+      }
+    }
+    if (deref_owner != NULL && inner_bmut_count > 0u &&
+        deref_owner->borrowed_source_count > 0u) {
+      const size_t owner_bmut_count =
+          type_borrow_mut_closure_count(g->ctx, deref_owner->type, 0);
+      if (owner_bmut_count != inner_bmut_count) {
+        return fail_code(g->ctx, expr, ANL_DIAG_UNSUPPORTED, "TYPE",
+                         "moving a borrow-mut closure out of an aggregate "
+                         "holding multiple borrow-mut closures is not "
+                         "supported in this version");
+      }
     }
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (%s (deref %%%zu)))", t,
                          maybe_copy ? "copy" : "move", rtemp)) {
+      return false;
+    }
+    if (deref_owner != NULL && inner_bmut_count > 0u &&
+        deref_owner->borrowed_source_count > 0u &&
+        !transfer_var_borrows_to_temp(g, deref_owner, t)) {
       return false;
     }
     *out_type = inner;
@@ -12630,6 +12772,9 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     }
     const size_t count = len - 2u;
     size_t temps[64];
+    size_t array_borrow_sources[ANL_MAX_CLOSURE_CAPTURES];
+    bool array_borrow_sources_mut[ANL_MAX_CLOSURE_CAPTURES];
+    size_t array_borrow_count = 0u;
     if (count > 64u) {
       return fail(g->ctx, expr, "array literal too long");
     }
@@ -12638,14 +12783,11 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
       if (!lower_expr(g, items[i + 2], &etype, &temps[i])) {
         return false;
       }
-      if (type_contains_borrow_mut_closure(g->ctx, etype, 0)) {
-        return fail_code(g->ctx, items[i + 2], ANL_DIAG_UNSUPPORTED, "TYPE",
-                         "borrow-mut closures cannot be stored in aggregates "
-                         "in this version");
-      }
       if (!sexpr_equal(etype, elem)) {
         return fail(g->ctx, items[i + 2], "array element type mismatch");
       }
+      append_temp_borrows(g, temps[i], array_borrow_sources,
+                          array_borrow_sources_mut, &array_borrow_count);
     }
     const anl_sexpr *len_atom = make_int_atom(g, count);
     if (len_atom == NULL) {
@@ -12676,6 +12818,11 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
       return false;
     }
     anl_buf_free(&line);
+    if (array_borrow_count > 0u &&
+        !record_temp_borrow(g, t, array_borrow_sources,
+                            array_borrow_sources_mut, array_borrow_count)) {
+      return false;
+    }
     *out_type = array_type;
     *out_temp = t;
     return true;
@@ -13134,11 +13281,20 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     const anl_sexpr *ref_type = make_type_list(
         g, is_mut ? "ref-mut" : "ref", make_type_atom("frame"), elem, 3);
     const size_t saved_vars = g->var_count;
+    const size_t index_slice_index = (size_t)(svar - g->vars);
     if (ref_type == NULL || !add_temp_var(g, binding_atom, ref_type, ref_temp))
       return false;
+    g->vars[g->var_count - 1u].place_owner =
+        svar->place_owner != (size_t)-1 ? svar->place_owner
+                                        : index_slice_index;
     const anl_sexpr *body_type = NULL;
     size_t body_temp = 0;
     if (!lower_expr(g, items[4], &body_type, &body_temp)) return false;
+    if (type_contains_borrow_mut_closure(g->ctx, body_type, 0)) {
+      return fail_code(g->ctx, expr, ANL_DIAG_UNSUPPORTED, "TYPE",
+                       "extracting borrow-mut closures from slice expressions "
+                       "is not supported in this version");
+    }
     char hidden[32];
     snprintf(hidden, sizeof(hidden), "idx_tmp%zu", id);
     const anl_sexpr *hidden_atom = make_atom_copy(g, hidden, strlen(hidden));
@@ -13153,6 +13309,11 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!lower_expr(g, items[5], &fb_type, &fb_temp)) return false;
     if (!sexpr_equal(body_type, fb_type))
       return fail(g->ctx, expr, "with-index branches have different types");
+    if (type_contains_borrow_mut_closure(g->ctx, fb_type, 0)) {
+      return fail_code(g->ctx, expr, ANL_DIAG_UNSUPPORTED, "TYPE",
+                       "extracting borrow-mut closures from slice expressions "
+                       "is not supported in this version");
+    }
     if (!emit_block_line(g, "(store $%s %%%zu)", hidden, fb_temp) ||
         !emit_block_line(g, "(br @idx_join%zu)", id) ||
         !start_block(g, "idx_join%zu", id) ||
@@ -17800,6 +17961,19 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
       return fail_code(g->ctx, expr, ANL_DIAG_E_LOAN_CONFLICT, "ANL",
                        "place conflicts with an active loan");
     }
+    const size_t field_bmut_count =
+        fcopy ? 0u : type_borrow_mut_closure_count(g->ctx, field_type, 0);
+    const size_t var_bmut_count =
+        field_bmut_count > 0u
+            ? type_borrow_mut_closure_count(g->ctx, var->type, 0)
+            : 0u;
+    if (field_bmut_count > 0u && var->borrowed_source_count > 0u &&
+        field_bmut_count != var_bmut_count) {
+      return fail_code(g->ctx, expr, ANL_DIAG_UNSUPPORTED, "TYPE",
+                       "moving a borrow-mut closure out of an aggregate "
+                       "holding multiple borrow-mut closures is not "
+                       "supported in this version");
+    }
     /* A field projection is only a partial move of the aggregate. Keep the
      * variable eligible for its scope/return cleanup in templates so the
      * concrete instance can drop the remaining fields (or the whole value
@@ -17820,6 +17994,10 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
                          var->core_name->as.atom.data,
                          (int)items[2]->as.atom.len,
                          items[2]->as.atom.data)) {
+      return false;
+    }
+    if (field_bmut_count > 0u && var->borrowed_source_count > 0u &&
+        !transfer_var_borrows_to_temp(g, var, t)) {
       return false;
     }
     *out_type = field_type;
@@ -17850,6 +18028,9 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
       if (len - 3u != vfields)
         return fail(g->ctx, expr, "enum variant field count mismatch");
       const size_t t = g->temp_counter++;
+      size_t enum_borrow_sources[ANL_MAX_CLOSURE_CAPTURES];
+      bool enum_borrow_sources_mut[ANL_MAX_CLOSURE_CAPTURES];
+      size_t enum_borrow_count = 0u;
       anl_buf line; anl_buf_init(&line);
       bool ok = emitf(g->ctx, &line, "(let %%%zu (make.enum ", t) &&
                  write_core_type(g->ctx, &line, type_expr) &&
@@ -17872,19 +18053,19 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
         if (!exists) { anl_buf_free(&line); return fail(g->ctx, f->as.list.items[1], "unknown enum field"); }
         const anl_sexpr *vt = NULL; size_t vtemp = 0;
         if (!lower_expr(g, f->as.list.items[2], &vt, &vtemp)) { anl_buf_free(&line); return false; }
-        if (type_contains_borrow_mut_closure(g->ctx, vt, 0)) {
-          anl_buf_free(&line);
-          return fail_code(g->ctx, f->as.list.items[2], ANL_DIAG_UNSUPPORTED,
-                           "TYPE",
-                           "borrow-mut closures cannot be stored in aggregates "
-                           "in this version");
-        }
+        append_temp_borrows(g, vtemp, enum_borrow_sources,
+                            enum_borrow_sources_mut, &enum_borrow_count);
         ok = emit_str(g->ctx, &line, " (field ") &&
              write_sexpr(g->ctx, &line, f->as.list.items[1]) &&
              emitf(g->ctx, &line, " %%%zu)", vtemp);
       }
       ok = ok && emit_str(g->ctx, &line, "))");
       if (!ok || !emit_line_buf(g, &line)) { anl_buf_free(&line); return false; }
+      if (enum_borrow_count > 0u &&
+          !record_temp_borrow(g, t, enum_borrow_sources,
+                              enum_borrow_sources_mut, enum_borrow_count)) {
+        return false;
+      }
       *out_type = type_expr;
       *out_temp = t;
       return true;
@@ -17939,13 +18120,6 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
         anl_buf_free(&line);
         return false;
       }
-      if (type_contains_borrow_mut_closure(g->ctx, value_type, 0)) {
-        anl_buf_free(&line);
-        return fail_code(g->ctx, field->as.list.items[2],
-                         ANL_DIAG_UNSUPPORTED, "TYPE",
-                         "borrow-mut closures cannot be stored in aggregates "
-                         "in this version");
-      }
       if (!type_assignable_expr(value_type, field_type)) {
         anl_buf_free(&line);
         if (type_involves_rawptr(g->ctx, field_type) ||
@@ -17966,17 +18140,8 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
         anl_buf_free(&line);
         return false;
       }
-      anl_temp_borrow *fbrec = find_temp_borrow(g, value_temp);
-      if (fbrec != NULL) {
-        for (size_t bi = 0; bi < fbrec->source_count &&
-                            agg_borrow_count < ANL_MAX_CLOSURE_CAPTURES;
-             ++bi) {
-          agg_borrow_sources[agg_borrow_count] = fbrec->sources[bi];
-          agg_borrow_sources_mut[agg_borrow_count] =
-              fbrec->sources_mut[bi];
-          agg_borrow_count += 1u;
-        }
-      }
+      append_temp_borrows(g, value_temp, agg_borrow_sources,
+                          agg_borrow_sources_mut, &agg_borrow_count);
     }
     if (!emit_append(g->ctx, &line, wrap_unsafe ? ")))" : "))",
                     wrap_unsafe ? 3u : 2u) ||
@@ -18393,6 +18558,10 @@ static bool lower_stmt_inner(anl_fn_gen *g, const anl_sexpr *stmt,
     if (!emit_block_line(g, "(store $%.*s %%%zu)",
                          (int)var->core_name->as.atom.len,
                          var->core_name->as.atom.data, value_temp)) {
+      return false;
+    }
+    release_var_borrows(g, var);
+    if (!assign_var_borrows(g, value_temp, var)) {
       return false;
     }
     var->consumed = false;
