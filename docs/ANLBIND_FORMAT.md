@@ -78,17 +78,20 @@ profile = [a-z][a-z0-9-]*
 
 ### 3.1 类型声明
 
+`types` 中每个声明以 `type` 表单开头：
+
 ```text
-(opaque <name>)
-(struct <name> (field <name> <type>)... (layout-check ...)?)
-(union  <name> (field <name> <type>)... (layout-check ...)?)
-(enum   <name> (underlying <int-scalar>) (value <name> <integer>)... (layout-check ...)?)
+(type opaque <name>)
+(type struct <name> (field <name> <type>)... (layout-check ...)?)
+(type union  <name> (field <name> <type>)... (layout-check ...)?)
+(type enum   <name> (underlying <int-scalar>) (value <name> <integer>)... (layout-check ...)?)
 ```
 
 - `opaque` 是不完整类型，只能作为指针目标出现，不能按值传递或作为字段。
 - `struct` 和 `union` 必须至少有一个字段，字段名在类型内唯一。字段顺序就是 C 声明顺序并决定布局。C 的匿名结构体、匿名联合体和位域不映射；需要时通过 C 中间层导出命名访问函数。
 - `enum` 的底层类型必须是有符号或无符号整数标量，不能是浮点、布尔或另一个枚举。枚举成员名唯一，值必须在底层类型可表示范围内；不同成员可以有相同数值。枚举的布局等于底层整数类型。
 - 不支持灵活数组成员、零长数组、`_Atomic`、向量类型、`long double`、复数类型和编译器扩展的对齐或打包属性。需要这些布局时使用显式中间层。
+- `anlangc bindgen` 生成的 `types` 声明按类型名排序，字段/枚举值保持 C 声明顺序；对基线 `x86_64-unknown-linux-gnu`/`sysv-amd64-v1` 的命名聚合/枚举会附带按布局算法计算出的 `layout-check`（不调用 C 编译器），未定义且仅作指针目标的标签输出为 `opaque`。
 
 ### 3.2 布局校验
 
@@ -191,12 +194,12 @@ c-int8 c-uint8 c-int16 c-uint16 c-int32 c-uint32 c-int64 c-uint64
     (runtime-name "libaudio.so.2")
     (link-name "audio"))
   (types
-    (opaque device)
-    (struct level
+    (type opaque device)
+    (type struct level
       (field left c-short)
       (field right c-short)
       (layout-check (size 4) (align 2) (offset left 0) (offset right 2)))
-    (enum codec
+    (type enum codec
       (underlying c-int)
       (value pcm 0)
       (value opus 1)))

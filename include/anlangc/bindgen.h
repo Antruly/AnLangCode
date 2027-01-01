@@ -20,8 +20,13 @@ typedef struct anl_bindgen_options {
  * Generate an `.anlbind` v1 binding from a restricted C header subset:
  * scalar/void/pointer parameters and returns (including `const char *`),
  * plain external function prototypes, and `(effects unknown)`.
- * Structs/unions/enums, typedefs, function pointers/callbacks, arrays,
- * variadics, globals and function definitions are rejected with diagnostics.
+ * Typedef chains resolve to canonical scalar/pointer types; named
+ * struct/union/enum definitions (plus anonymous aggregate/enum typedefs and
+ * pointer-only incomplete tags) emit deterministic `(types ...)` declarations
+ * with computed x86-64 System V layout checks when the target is
+ * `x86_64-unknown-linux-gnu` with `sysv-amd64-v1`. Function pointers/callbacks,
+ * arrays, variadics, bitfields, anonymous nested aggregates, globals and
+ * function definitions are rejected with diagnostics.
  */
 anl_status anl_bindgen_header(anl_arena *arena, const char *source,
                               size_t length,

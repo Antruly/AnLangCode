@@ -11,6 +11,31 @@ conventional commit subjects.
 
 ### Added
 
+- Offline C header bindgen aggregates and typedefs (ABI-01 / issue #109;
+  `src/ffi/bindgen.c`, `src/ffi/ffi.c`, `tests/bindgen_smoke.py`): `anlangc
+  bindgen` now resolves chained `typedef` aliases (scalars, pointers,
+  `const` propagation and previously declared structs/unions/enums) to
+  canonical `.anlbind` types without leaking aliases, parses named and
+  typedef-anonymous `struct`/`union`/`enum` declarations (nested by-value and
+  pointer aggregates, self-referential pointers, forward tags emitted as
+  `opaque`, C23 explicit enum underlying types, negative/implicit values and
+  trailing commas), and emits deterministically sorted `(types (type ...))`
+  declarations with computed x86-64 System V `layout-check` size/align/offset
+  metadata for the baseline `x86_64-unknown-linux-gnu`/`sysv-amd64-v1` target
+  (no C compiler invoked; non-baseline aggregate headers are rejected with
+  `E_UNSUPPORTED` rather than fabricating layouts). Unsupported bitfields,
+  anonymous nested aggregates, arrays, empty aggregates/enums, duplicate
+  fields/enums/typedefs, out-of-range enum values, callbacks, variadics,
+  globals and function definitions keep explicit diagnostics; existing
+  scalar-only output stays byte-identical. `.anlbind` parsing additionally
+  validates enum integer underlying types, enum value ranges/duplicate names,
+  duplicate struct/union field names, and allows pointers to self-referential
+  or incomplete named types. `make bindgen-test` covers real C library
+  build/link (dynamic and static) with `ffi-check`/`ffi-run`/`ffi-emit-llvm`
+  dual-backend parity, layout/enum/field tamper rejections, reorder
+  determinism and negative cases; docs/C_FFI.md, ANLBIND_FORMAT.md,
+  AI_TOOLING.md, LANGUAGE_COMPLETION.md and bindgen.h are updated.
+
 - Native module `.anh` library dependencies and transitive linking (ABI-02,
   issue #109; `src/abi/dual_abi.c`, `backend/llvm.c`, `main.c`): native
   `.anh` gains an optional deterministic `(deps (dep MODULE (contract ...)

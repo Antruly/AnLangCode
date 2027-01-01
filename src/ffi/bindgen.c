@@ -2,7 +2,9 @@
 #include "anlangc/arena.h"
 #include "anlangc/checked.h"
 
+#include <limits.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +12,7 @@
 typedef enum bg_tok_kind {
   BG_TOK_EOF = 0,
   BG_TOK_IDENT,
+  BG_TOK_NUMBER,
   BG_TOK_PUNCT,
   BG_TOK_ELLIPSIS
 } bg_tok_kind;
@@ -25,14 +28,72 @@ typedef struct bg_token {
 typedef enum bg_type_kind {
   BG_TYPE_SCALAR = 0,
   BG_TYPE_VOID,
+  BG_TYPE_NAMED,
   BG_TYPE_PTR,
   BG_TYPE_PTR_CONST
 } bg_type_kind;
 
+typedef struct bg_named bg_named;
+
 typedef struct bg_type {
   bg_type_kind kind;
-  const char *scalar;
+  const char *name;
+  bg_named *named;
+  bool is_const;
+  bg_type_kind inner_kind;
+  const char *inner_name;
+  bg_named *inner_named;
 } bg_type;
+
+typedef enum bg_named_kind {
+  BG_NAMED_STRUCT = 0,
+  BG_NAMED_UNION,
+  BG_NAMED_ENUM
+} bg_named_kind;
+
+typedef enum bg_named_state {
+  BG_NAMED_INCOMPLETE = 0,
+  BG_NAMED_IN_PROGRESS,
+  BG_NAMED_COMPLETE
+} bg_named_state;
+
+typedef struct bg_field {
+  const char *name;
+  size_t name_len;
+  bg_type type;
+  size_t offset;
+} bg_field;
+
+typedef struct bg_enum_value {
+  const char *name;
+  size_t name_len;
+  int64_t svalue;
+  uint64_t uvalue;
+  const char *text;
+} bg_enum_value;
+
+struct bg_named {
+  bg_named_kind kind;
+  const char *tag;
+  const char *emit_name;
+  bg_named_state state;
+  bg_field *fields;
+  size_t field_count;
+  size_t field_cap;
+  bg_enum_value *values;
+  size_t value_count;
+  size_t value_cap;
+  bg_type underlying;
+  size_t size;
+  size_t align;
+  bool layout_ok;
+};
+
+typedef struct bg_typedef {
+  const char *name;
+  size_t name_len;
+  bg_type type;
+} bg_typedef;
 
 typedef struct bg_param {
   bg_type type;
@@ -52,6 +113,56 @@ typedef struct bg_fn {
   bg_type ret;
 } bg_fn;
 
+typedef struct bg_scalar_info {
+  const char *name;
+  size_t size;
+  size_t align;
+  unsigned bits;
+  bool is_signed;
+  bool is_integer;
+} bg_scalar_info;
+
+static const bg_scalar_info bg_scalar_infos[] = {
+    {"c-char", 1, 1, 8, true, true},
+    {"c-schar", 1, 1, 8, true, true},
+    {"c-uchar", 1, 1, 8, false, true},
+    {"c-short", 2, 2, 16, true, true},
+    {"c-ushort", 2, 2, 16, false, true},
+    {"c-int", 4, 4, 32, true, true},
+    {"c-uint", 4, 4, 32, false, true},
+    {"c-long", 8, 8, 64, true, true},
+    {"c-ulong", 8, 8, 64, false, true},
+    {"c-llong", 8, 8, 64, true, true},
+    {"c-ullong", 8, 8, 64, false, true},
+    {"c-bool", 1, 1, 8, false, false},
+    {"c-size", 8, 8, 64, false, true},
+    {"c-ssize", 8, 8, 64, true, true},
+    {"c-ptrdiff", 8, 8, 64, true, true},
+    {"c-float", 4, 4, 32, false, false},
+    {"c-double", 8, 8, 64, false, false},
+    {"c-int8", 1, 1, 8, true, true},
+    {"c-uint8", 1, 1, 8, false, true},
+    {"c-int16", 2, 2, 16, true, true},
+    {"c-uint16", 2, 2, 16, false, true},
+    {"c-int32", 4, 4, 32, true, true},
+    {"c-uint32", 4, 4, 32, false, true},
+    {"c-int64", 8, 8, 64, true, true},
+    {"c-uint64", 8, 8, 64, false, true},
+};
+
+static const bg_scalar_info *bg_scalar_lookup(const char *name) {
+  if (name == NULL) {
+    return NULL;
+  }
+  for (size_t i = 0; i < sizeof bg_scalar_infos / sizeof bg_scalar_infos[0];
+       ++i) {
+    if (strcmp(bg_scalar_infos[i].name, name) == 0) {
+      return &bg_scalar_infos[i];
+    }
+  }
+  return NULL;
+}
+
 typedef struct bg_parser {
   anl_arena *arena;
   const char *src;
@@ -63,6 +174,13 @@ typedef struct bg_parser {
   anl_diag_list *diags;
   bool failed;
   bool oom;
+  bool baseline_abi;
+  bg_named **named;
+  size_t named_count;
+  size_t named_cap;
+  bg_typedef *typedefs;
+  size_t typedef_count;
+  size_t typedef_cap;
   bg_fn *fns;
   size_t fn_count;
   size_t fn_cap;
@@ -146,6 +264,45 @@ static bool bg_is_lower_name(const char *s, size_t length) {
     }
   }
   return true;
+}
+
+static bool bg_is_identifier(const char *s, size_t length) {
+  if (length == 0u) {
+    return false;
+  }
+  const char c0 = s[0];
+  if (!((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || c0 == '_')) {
+    return false;
+  }
+  for (size_t i = 1u; i < length; ++i) {
+    const char c = s[i];
+    if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+          (c >= '0' && c <= '9') || c == '_')) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool bg_is_c_keyword(const char *s, size_t length) {
+  static const char *const keywords[] = {
+      "auto",     "break",    "case",     "char",   "const",
+      "continue", "default",  "do",       "double", "else",
+      "enum",     "extern",   "float",    "for",    "goto",
+      "if",       "inline",   "int",      "long",   "register",
+      "restrict", "return",   "short",    "signed", "sizeof",
+      "static",   "struct",   "switch",   "typedef", "union",
+      "unsigned", "void",     "volatile", "while",  "_Alignas",
+      "_Alignof", "_Atomic",  "_Bool",    "_Complex", "_Generic",
+      "_Imaginary", "_Noreturn", "_Static_assert", "_Thread_local",
+  };
+  for (size_t i = 0; i < sizeof keywords / sizeof keywords[0]; ++i) {
+    const size_t n = strlen(keywords[i]);
+    if (n == length && memcmp(keywords[i], s, n) == 0) {
+      return true;
+    }
+  }
+  return false;
 }
 
 static bool bg_is_qname(const char *s) {
@@ -292,6 +449,23 @@ static bg_token bg_lex(bg_parser *p) {
                     .len = i - start, .start = start, .end = i};
     return tok;
   }
+  if (c >= '0' && c <= '9') {
+    const size_t start = i;
+    i += 1u;
+    while (i < n) {
+      const unsigned char d = (unsigned char)s[i];
+      if ((d >= '0' && d <= '9') || (d >= 'a' && d <= 'z') ||
+          (d >= 'A' && d <= 'Z') || d == '_') {
+        i += 1u;
+      } else {
+        break;
+      }
+    }
+    p->pos = i;
+    bg_token tok = {.kind = BG_TOK_NUMBER, .text = s + start,
+                    .len = i - start, .start = start, .end = i};
+    return tok;
+  }
   if (c == '.' && i + 2u < n && s[i + 1u] == '.' && s[i + 2u] == '.') {
     p->pos = i + 3u;
     bg_token tok = {.kind = BG_TOK_ELLIPSIS, .text = s + i, .len = 3u,
@@ -299,7 +473,8 @@ static bg_token bg_lex(bg_parser *p) {
     return tok;
   }
   if (c == '(' || c == ')' || c == ',' || c == ';' || c == '*' || c == '[' ||
-      c == ']' || c == '{' || c == '}' || c == '"' || c == '.') {
+      c == ']' || c == '{' || c == '}' || c == '"' || c == '.' || c == '=' ||
+      c == ':' || c == '-' || c == '+') {
     p->pos = i + 1u;
     bg_token tok = {.kind = BG_TOK_PUNCT, .text = s + i, .len = 1u,
                     .start = i, .end = i + 1u};
@@ -351,10 +526,261 @@ static const char *bg_alias_scalar(const bg_token *t) {
   return NULL;
 }
 
+static bg_named *bg_push_named(bg_parser *p) {
+  if (p->named_count == p->named_cap) {
+    const size_t new_cap = p->named_cap == 0u ? 8u : p->named_cap * 2u;
+    bg_named **grown = (bg_named **)bg_alloc(p, new_cap, sizeof(bg_named *));
+    if (grown == NULL) {
+      return NULL;
+    }
+    if (p->named_count > 0u) {
+      memcpy(grown, p->named, p->named_count * sizeof(bg_named *));
+    }
+    p->named = grown;
+    p->named_cap = new_cap;
+  }
+  bg_named *entry = (bg_named *)bg_alloc(p, 1u, sizeof(bg_named));
+  if (entry == NULL) {
+    return NULL;
+  }
+  memset(entry, 0, sizeof(*entry));
+  p->named[p->named_count++] = entry;
+  return entry;
+}
+
+static bg_named *bg_find_tag(bg_parser *p, const char *tag, size_t len) {
+  for (size_t i = 0; i < p->named_count; ++i) {
+    bg_named *entry = p->named[i];
+    if (entry->tag != NULL && strlen(entry->tag) == len &&
+        memcmp(entry->tag, tag, len) == 0) {
+      return entry;
+    }
+  }
+  return NULL;
+}
+
+static bool bg_emitted_name_exists(bg_parser *p, const char *name,
+                                   size_t len) {
+  for (size_t i = 0; i < p->named_count; ++i) {
+    bg_named *entry = p->named[i];
+    if (entry->emit_name != NULL && strlen(entry->emit_name) == len &&
+        memcmp(entry->emit_name, name, len) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static const bg_typedef *bg_find_typedef(bg_parser *p, const char *name,
+                                         size_t len) {
+  for (size_t i = 0; i < p->typedef_count; ++i) {
+    if (p->typedefs[i].name_len == len &&
+        memcmp(p->typedefs[i].name, name, len) == 0) {
+      return &p->typedefs[i];
+    }
+  }
+  return NULL;
+}
+
+static const char *bg_kind_name(bg_named_kind kind) {
+  switch (kind) {
+    case BG_NAMED_STRUCT:
+      return "struct";
+    case BG_NAMED_UNION:
+      return "union";
+    case BG_NAMED_ENUM:
+      return "enum";
+  }
+  return "type";
+}
+
+static bool bg_parse_aggregate_body(bg_parser *p, bg_named *entry);
+static bool bg_parse_enum_body(bg_parser *p, bg_named *entry,
+                               bg_type underlying);
+static bool bg_parse_enum_underlying(bg_parser *p, bg_type *underlying,
+                                     size_t *start, size_t *end);
+
+static bool bg_check_lower_type_name(bg_parser *p, const bg_token *t,
+                                     const char *what) {
+  if (bg_is_c_keyword(t->text, t->len) ||
+      !bg_is_lower_name(t->text, t->len)) {
+    return bg_fail(p, t->start, t->end, ANL_DIAG_E_FFI_ABI,
+                   "%s '%.*s' is not a lowercase identifier required for an "
+                   ".anlbind binding ID",
+                   what, (int)t->len, t->text);
+  }
+  return true;
+}
+
+static bool bg_parse_tag_spec(bg_parser *p, bg_named_kind kind,
+                              size_t kw_start, size_t kw_end, bool allow_anon,
+                              bg_type *out) {
+  if (!p->baseline_abi) {
+    return bg_fail(
+        p, kw_start, kw_end, ANL_DIAG_UNSUPPORTED,
+        "struct/union/enum types require --target x86_64-unknown-linux-gnu "
+        "and --c-abi sysv-amd64-v1 in bindgen");
+  }
+  bg_advance(p); /* consume struct/union/enum */
+  const char *tag = NULL;
+  size_t tag_len = 0;
+  if (p->tok.kind == BG_TOK_IDENT) {
+    const bg_token tag_tok = p->tok;
+    if (!bg_is_c_keyword(tag_tok.text, tag_tok.len)) {
+      if (!bg_is_lower_name(tag_tok.text, tag_tok.len)) {
+        return bg_fail(
+            p, tag_tok.start, tag_tok.end, ANL_DIAG_E_FFI_ABI,
+            "type name '%.*s' is not a lowercase identifier required for an "
+            ".anlbind binding ID",
+            (int)tag_tok.len, tag_tok.text);
+      }
+      tag = bg_strndup(p, tag_tok.text, tag_tok.len);
+      if (tag == NULL) {
+        return false;
+      }
+      tag_len = tag_tok.len;
+    } else {
+      return bg_fail(p, tag_tok.start, tag_tok.end, ANL_DIAG_E_FFI_ABI,
+                     "type name '%.*s' is a C keyword",
+                     (int)tag_tok.len, tag_tok.text);
+    }
+    bg_advance(p);
+  }
+  (void)tag_len;
+
+  bg_type underlying;
+  memset(&underlying, 0, sizeof underlying);
+  bool has_underlying = false;
+  if (kind == BG_NAMED_ENUM && bg_is_punct(&p->tok, ':')) {
+    bg_advance(p);
+    size_t under_start = 0;
+    size_t under_end = 0;
+    if (!bg_parse_enum_underlying(p, &underlying, &under_start, &under_end)) {
+      return false;
+    }
+    has_underlying = true;
+  }
+
+  const bool has_body = bg_is_punct(&p->tok, '{');
+  if (!has_body) {
+    if (tag == NULL) {
+      return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
+                     "expected %s tag or definition",
+                     bg_kind_name(kind));
+    }
+    if (has_underlying) {
+      return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
+                     "forward declaration of enum with an explicit underlying "
+                     "type is not supported by bindgen");
+    }
+    bg_named *entry = bg_find_tag(p, tag, tag_len);
+    if (entry != NULL) {
+      if (entry->kind != kind) {
+        return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_E_FFI_ABI,
+                       "tag '%s' redeclared with a different kind", tag);
+      }
+    } else {
+      entry = bg_push_named(p);
+      if (entry == NULL) {
+        return false;
+      }
+      entry->kind = kind;
+      entry->tag = tag;
+      entry->emit_name = tag;
+      entry->state = BG_NAMED_INCOMPLETE;
+    }
+    memset(out, 0, sizeof(*out));
+    out->kind = BG_TYPE_NAMED;
+    out->named = entry;
+    return true;
+  }
+
+  if (tag == NULL && !allow_anon) {
+    return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
+                   "anonymous %s types are not supported by bindgen",
+                   bg_kind_name(kind));
+  }
+
+  bg_named *entry = NULL;
+  if (tag != NULL) {
+    entry = bg_find_tag(p, tag, tag_len);
+    if (entry != NULL) {
+      if (entry->kind != kind) {
+        return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_E_FFI_ABI,
+                       "tag '%s' redeclared with a different kind", tag);
+      }
+      if (entry->state != BG_NAMED_INCOMPLETE) {
+        return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_E_FFI_ABI,
+                       "redefinition of %s '%s'", bg_kind_name(kind), tag);
+      }
+    } else {
+      entry = bg_push_named(p);
+      if (entry == NULL) {
+        return false;
+      }
+      entry->kind = kind;
+      entry->tag = tag;
+      entry->emit_name = tag;
+    }
+  } else {
+    entry = bg_push_named(p);
+    if (entry == NULL) {
+      return false;
+    }
+    entry->kind = kind;
+    entry->tag = NULL;
+    entry->emit_name = NULL;
+  }
+  entry->state = BG_NAMED_IN_PROGRESS;
+
+  if (kind == BG_NAMED_ENUM) {
+    if (has_underlying) {
+      entry->underlying = underlying;
+    } else {
+      memset(&entry->underlying, 0, sizeof entry->underlying);
+      entry->underlying.kind = BG_TYPE_SCALAR;
+      entry->underlying.name = "c-int";
+    }
+    if (!bg_parse_enum_body(p, entry, entry->underlying)) {
+      return false;
+    }
+  } else {
+    if (!bg_parse_aggregate_body(p, entry)) {
+      return false;
+    }
+  }
+  memset(out, 0, sizeof(*out));
+  out->kind = BG_TYPE_NAMED;
+  out->named = entry;
+  return true;
+}
+
 static bool bg_parse_type_spec(bg_parser *p, bg_type *out,
-                               bool *out_const) {
-  bool saw_base = false;
-  bool base_const = false;
+                               bool allow_anon_agg, bool allow_anon_enum);
+
+/* Parse an enum underlying type specifier after ':' before the body brace.
+ * Kept separate from bg_parse_tag_spec's lookahead to preserve a clean
+ * recursive type-specifier parser. */
+static bool bg_validate_enum_underlying(bg_parser *p, bg_type *underlying,
+                                        size_t start, size_t end) {
+  if (underlying->kind != BG_TYPE_SCALAR) {
+    return bg_fail(p, start, end, ANL_DIAG_UNSUPPORTED,
+                   "enum underlying type must be an integer scalar");
+  }
+  const bg_scalar_info *info = bg_scalar_lookup(underlying->name);
+  if (info == NULL || !info->is_integer) {
+    return bg_fail(p, start, end, ANL_DIAG_UNSUPPORTED,
+                   "enum underlying type must be an integer scalar");
+  }
+  underlying->is_const = false;
+  return true;
+}
+
+static bool bg_parse_type_spec_impl(bg_parser *p, bg_type *out,
+                                    bool allow_anon_agg,
+                                    bool allow_anon_enum) {
+  bool scalar_saw = false;
+  bool qual_const = false;
   int sign = 0; /* 0 none, 1 signed, 2 unsigned */
   bool has_char = false;
   bool has_short = false;
@@ -365,6 +791,9 @@ static bool bg_parse_type_spec(bg_parser *p, bg_type *out,
   bool has_bool = false;
   int long_count = 0;
   const char *alias = NULL;
+  bool has_special = false;
+  bg_type special;
+  memset(&special, 0, sizeof special);
 
   for (;;) {
     if (p->failed) {
@@ -375,7 +804,7 @@ static bool bg_parse_type_spec(bg_parser *p, bg_type *out,
       break;
     }
     if (bg_tok_is(t, "const")) {
-      base_const = true;
+      qual_const = true;
       bg_advance(p);
       continue;
     }
@@ -390,14 +819,29 @@ static bool bg_parse_type_spec(bg_parser *p, bg_type *out,
     }
     if (bg_tok_is(t, "struct") || bg_tok_is(t, "union") ||
         bg_tok_is(t, "enum")) {
-      return bg_fail(
-          p, t->start, t->end, ANL_DIAG_UNSUPPORTED,
-          "struct/union/enum types are not supported by bindgen; use "
-          "scalar, pointer, or C string signatures");
+      if (scalar_saw || has_special) {
+        return bg_fail(p, t->start, t->end, ANL_DIAG_TYPE_INVALID,
+                       "invalid C type specifier combination");
+      }
+      bg_named_kind kind = bg_tok_is(t, "struct")
+                               ? BG_NAMED_STRUCT
+                               : (bg_tok_is(t, "union") ? BG_NAMED_UNION
+                                                        : BG_NAMED_ENUM);
+      const size_t kw_start = t->start;
+      const size_t kw_end = t->end;
+      const bool allow_anon =
+          kind == BG_NAMED_ENUM ? allow_anon_enum : allow_anon_agg;
+      if (!bg_parse_tag_spec(p, kind, kw_start, kw_end, allow_anon,
+                             &special)) {
+        return false;
+      }
+      has_special = true;
+      continue;
     }
     if (bg_tok_is(t, "typedef")) {
       return bg_fail(p, t->start, t->end, ANL_DIAG_UNSUPPORTED,
-                     "typedef declarations are not supported by bindgen");
+                     "typedef declarations are not allowed in type "
+                     "specifiers");
     }
     if (bg_tok_is(t, "static") || bg_tok_is(t, "inline") ||
         bg_tok_is(t, "register") || bg_tok_is(t, "auto") ||
@@ -407,131 +851,169 @@ static bool bg_parse_type_spec(bg_parser *p, bg_type *out,
           "storage or function specifier '%.*s' is not supported by bindgen",
           (int)t->len, t->text);
     }
-    const char *mapped = bg_alias_scalar(t);
-    if (mapped != NULL) {
-      if (alias != NULL) {
-        return bg_fail(p, t->start, t->end, ANL_DIAG_TYPE_INVALID,
-                       "invalid C type specifier combination");
+    if (!scalar_saw && !has_special) {
+      const char *mapped = bg_alias_scalar(t);
+      if (mapped != NULL) {
+        if (alias != NULL) {
+          return bg_fail(p, t->start, t->end, ANL_DIAG_TYPE_INVALID,
+                         "invalid C type specifier combination");
+        }
+        alias = mapped;
+        scalar_saw = true;
+        bg_advance(p);
+        continue;
       }
-      alias = mapped;
-      saw_base = true;
-      bg_advance(p);
-      continue;
     }
     if (bg_tok_is(t, "signed")) {
-      if (sign != 0) {
+      if (has_special || sign != 0) {
         return bg_fail(p, t->start, t->end, ANL_DIAG_TYPE_INVALID,
                        "invalid C type specifier combination");
       }
       sign = 1;
-      saw_base = true;
+      scalar_saw = true;
       bg_advance(p);
       continue;
     }
     if (bg_tok_is(t, "unsigned")) {
-      if (sign != 0) {
+      if (has_special || sign != 0) {
         return bg_fail(p, t->start, t->end, ANL_DIAG_TYPE_INVALID,
                        "invalid C type specifier combination");
       }
       sign = 2;
-      saw_base = true;
+      scalar_saw = true;
       bg_advance(p);
       continue;
     }
     if (bg_tok_is(t, "char")) {
-      if (has_char) {
+      if (has_special || has_char) {
         return bg_fail(p, t->start, t->end, ANL_DIAG_TYPE_INVALID,
                        "invalid C type specifier combination");
       }
       has_char = true;
-      saw_base = true;
+      scalar_saw = true;
       bg_advance(p);
       continue;
     }
     if (bg_tok_is(t, "short")) {
-      if (has_short) {
+      if (has_special || has_short) {
         return bg_fail(p, t->start, t->end, ANL_DIAG_TYPE_INVALID,
                        "invalid C type specifier combination");
       }
       has_short = true;
-      saw_base = true;
+      scalar_saw = true;
       bg_advance(p);
       continue;
     }
     if (bg_tok_is(t, "int")) {
-      if (has_int) {
+      if (has_special || has_int) {
         return bg_fail(p, t->start, t->end, ANL_DIAG_TYPE_INVALID,
                        "invalid C type specifier combination");
       }
       has_int = true;
-      saw_base = true;
+      scalar_saw = true;
       bg_advance(p);
       continue;
     }
     if (bg_tok_is(t, "long")) {
+      if (has_special) {
+        return bg_fail(p, t->start, t->end, ANL_DIAG_TYPE_INVALID,
+                       "invalid C type specifier combination");
+      }
       long_count += 1;
       if (long_count > 2) {
         return bg_fail(p, t->start, t->end, ANL_DIAG_TYPE_INVALID,
                        "invalid C type specifier combination");
       }
-      saw_base = true;
+      scalar_saw = true;
       bg_advance(p);
       continue;
     }
     if (bg_tok_is(t, "float")) {
-      if (has_float) {
+      if (has_special || has_float) {
         return bg_fail(p, t->start, t->end, ANL_DIAG_TYPE_INVALID,
                        "invalid C type specifier combination");
       }
       has_float = true;
-      saw_base = true;
+      scalar_saw = true;
       bg_advance(p);
       continue;
     }
     if (bg_tok_is(t, "double")) {
-      if (has_double) {
+      if (has_special || has_double) {
         return bg_fail(p, t->start, t->end, ANL_DIAG_TYPE_INVALID,
                        "invalid C type specifier combination");
       }
       has_double = true;
-      saw_base = true;
+      scalar_saw = true;
       bg_advance(p);
       continue;
     }
     if (bg_tok_is(t, "void")) {
-      if (has_void) {
+      if (has_special || has_void) {
         return bg_fail(p, t->start, t->end, ANL_DIAG_TYPE_INVALID,
                        "invalid C type specifier combination");
       }
       has_void = true;
-      saw_base = true;
+      scalar_saw = true;
       bg_advance(p);
       continue;
     }
     if (bg_tok_is(t, "_Bool") || bg_tok_is(t, "bool")) {
-      if (has_bool) {
+      if (has_special || has_bool) {
         return bg_fail(p, t->start, t->end, ANL_DIAG_TYPE_INVALID,
                        "invalid C type specifier combination");
       }
       has_bool = true;
-      saw_base = true;
+      scalar_saw = true;
       bg_advance(p);
       continue;
     }
+    if (!scalar_saw && !has_special) {
+      const bg_typedef *td = bg_find_typedef(p, t->text, t->len);
+      if (td != NULL) {
+        special = td->type;
+        if (special.kind == BG_TYPE_SCALAR ||
+            special.kind == BG_TYPE_VOID ||
+            special.kind == BG_TYPE_NAMED) {
+          special.is_const = special.is_const || qual_const;
+        } else {
+          special.is_const = false;
+        }
+        has_special = true;
+        bg_advance(p);
+        continue;
+      }
+    }
     break;
   }
-  if (!saw_base) {
+  if (!scalar_saw && !has_special) {
     if (p->tok.kind == BG_TOK_IDENT) {
       return bg_fail(
           p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
-          "unsupported C type '%.*s'; bindgen supports only scalar types, "
-          "void, and pointers to them",
+          "unsupported or undeclared C type '%.*s'; bindgen does not expand "
+          "macros or includes",
           (int)p->tok.len, p->tok.text);
     }
     return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
                    "expected a C type");
   }
-  *out_const = base_const;
+  if (has_special) {
+    if (scalar_saw || alias != NULL ||
+        sign != 0 || has_char || has_short || has_int || long_count > 0 ||
+        has_float || has_double || has_void || has_bool) {
+      return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_TYPE_INVALID,
+                     "invalid C type specifier combination");
+    }
+    if (special.kind == BG_TYPE_SCALAR || special.kind == BG_TYPE_VOID ||
+        special.kind == BG_TYPE_NAMED) {
+      special.is_const = special.is_const || qual_const;
+    } else {
+      special.is_const = false;
+    }
+    *out = special;
+    return true;
+  }
+  memset(out, 0, sizeof(*out));
   if (alias != NULL) {
     if (sign != 0 || has_char || has_short || has_int || long_count > 0 ||
         has_float || has_double || has_void || has_bool) {
@@ -539,7 +1021,8 @@ static bool bg_parse_type_spec(bg_parser *p, bg_type *out,
                      "invalid C type specifier combination");
     }
     out->kind = BG_TYPE_SCALAR;
-    out->scalar = alias;
+    out->name = alias;
+    out->is_const = qual_const;
     return true;
   }
   if (has_void) {
@@ -549,7 +1032,7 @@ static bool bg_parse_type_spec(bg_parser *p, bg_type *out,
                      "invalid C type specifier combination");
     }
     out->kind = BG_TYPE_VOID;
-    out->scalar = "c-void";
+    out->is_const = qual_const;
     return true;
   }
   if (has_bool) {
@@ -559,7 +1042,8 @@ static bool bg_parse_type_spec(bg_parser *p, bg_type *out,
                      "invalid C type specifier combination");
     }
     out->kind = BG_TYPE_SCALAR;
-    out->scalar = "c-bool";
+    out->name = "c-bool";
+    out->is_const = qual_const;
     return true;
   }
   if (has_double && long_count > 0) {
@@ -573,7 +1057,8 @@ static bool bg_parse_type_spec(bg_parser *p, bg_type *out,
                      "invalid C type specifier combination");
     }
     out->kind = BG_TYPE_SCALAR;
-    out->scalar = "c-float";
+    out->name = "c-float";
+    out->is_const = qual_const;
     return true;
   }
   if (has_double) {
@@ -582,7 +1067,8 @@ static bool bg_parse_type_spec(bg_parser *p, bg_type *out,
                      "invalid C type specifier combination");
     }
     out->kind = BG_TYPE_SCALAR;
-    out->scalar = "c-double";
+    out->name = "c-double";
+    out->is_const = qual_const;
     return true;
   }
   if (has_char) {
@@ -591,7 +1077,8 @@ static bool bg_parse_type_spec(bg_parser *p, bg_type *out,
                      "invalid C type specifier combination");
     }
     out->kind = BG_TYPE_SCALAR;
-    out->scalar = sign == 1 ? "c-schar" : (sign == 2 ? "c-uchar" : "c-char");
+    out->name = sign == 1 ? "c-schar" : (sign == 2 ? "c-uchar" : "c-char");
+    out->is_const = qual_const;
     return true;
   }
   if (has_short) {
@@ -600,34 +1087,57 @@ static bool bg_parse_type_spec(bg_parser *p, bg_type *out,
                      "invalid C type specifier combination");
     }
     out->kind = BG_TYPE_SCALAR;
-    out->scalar = sign == 2 ? "c-ushort" : "c-short";
+    out->name = sign == 2 ? "c-ushort" : "c-short";
+    out->is_const = qual_const;
     return true;
   }
   if (long_count > 0) {
     out->kind = BG_TYPE_SCALAR;
     if (long_count == 2) {
-      out->scalar = sign == 2 ? "c-ullong" : "c-llong";
+      out->name = sign == 2 ? "c-ullong" : "c-llong";
     } else {
-      out->scalar = sign == 2 ? "c-ulong" : "c-long";
+      out->name = sign == 2 ? "c-ulong" : "c-long";
     }
+    out->is_const = qual_const;
     return true;
   }
   if (has_int || sign != 0) {
     out->kind = BG_TYPE_SCALAR;
-    out->scalar = sign == 2 ? "c-uint" : "c-int";
+    out->name = sign == 2 ? "c-uint" : "c-int";
+    out->is_const = qual_const;
     return true;
   }
   return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_TYPE_INVALID,
                  "invalid C type specifier combination");
 }
 
-static bool bg_parse_full_type(bg_parser *p, bool allow_void, bg_type *out) {
-  bg_type base;
-  bool base_const = false;
-  if (!bg_parse_type_spec(p, &base, &base_const)) {
+static bool bg_parse_type_spec(bg_parser *p, bg_type *out,
+                               bool allow_anon_agg, bool allow_anon_enum) {
+  return bg_parse_type_spec_impl(p, out, allow_anon_agg, allow_anon_enum);
+}
+
+/* Parse an enum underlying type specifier after ':' before the body brace. */
+static bool bg_parse_enum_underlying(bg_parser *p, bg_type *underlying,
+                                     size_t *start, size_t *end) {
+  if (p->tok.kind == BG_TOK_EOF) {
+    return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
+                   "expected enum underlying type");
+  }
+  *start = p->tok.start;
+  if (!bg_parse_type_spec(p, underlying, false, false)) {
     return false;
   }
+  *end = p->tok.start;
+  return bg_validate_enum_underlying(p, underlying, *start, *end);
+}
+
+static bool bg_parse_stars(bg_parser *p, bg_type base, bg_type *out) {
   const size_t star_start = p->tok.start;
+  if (bg_is_punct(&p->tok, '(')) {
+    return bg_fail(
+        p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
+        "function pointer and callback types are not supported by bindgen");
+  }
   size_t stars = 0;
   while (bg_is_punct(&p->tok, '*')) {
     stars += 1u;
@@ -651,22 +1161,609 @@ static bool bg_parse_full_type(bg_parser *p, bool allow_void, bg_type *out) {
     return bg_fail(p, star_start, end, ANL_DIAG_UNSUPPORTED,
                    "pointer-to-pointer types are not supported by bindgen");
   }
-  if (stars == 1u) {
-    out->kind = base_const ? BG_TYPE_PTR_CONST : BG_TYPE_PTR;
-    out->scalar = base.kind == BG_TYPE_VOID ? "c-void" : base.scalar;
-    return true;
-  }
   if (bg_is_punct(&p->tok, '(')) {
     return bg_fail(
         p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
         "function pointer and callback types are not supported by bindgen");
   }
-  if (base.kind == BG_TYPE_VOID && !allow_void) {
+  if (stars == 1u) {
+    if (base.kind == BG_TYPE_PTR || base.kind == BG_TYPE_PTR_CONST) {
+      return bg_fail(p, star_start, p->tok.start > star_start
+                                         ? p->tok.start
+                                         : star_start + 1u,
+                     ANL_DIAG_UNSUPPORTED,
+                     "pointer-to-pointer types are not supported by bindgen");
+    }
+    bg_type ptr;
+    memset(&ptr, 0, sizeof ptr);
+    ptr.kind = base.is_const ? BG_TYPE_PTR_CONST : BG_TYPE_PTR;
+    ptr.inner_kind = base.kind;
+    ptr.inner_name = base.name;
+    ptr.inner_named = base.named;
+    *out = ptr;
+    return true;
+  }
+  *out = base;
+  return true;
+}
+
+static bool bg_parse_full_type(bg_parser *p, bool allow_void, bg_type *out) {
+  bg_type base;
+  if (!bg_parse_type_spec(p, &base, false, false)) {
+    return false;
+  }
+  if (!bg_parse_stars(p, base, out)) {
+    return false;
+  }
+  if (out->kind == BG_TYPE_VOID && !allow_void) {
     return bg_fail(
         p, p->tok.start, p->tok.end, ANL_DIAG_TYPE_INVALID,
         "void is only allowed as a function return type or pointer target");
   }
-  *out = base;
+  return true;
+}
+
+static bool bg_validate_value_type(bg_parser *p, const bg_type *type,
+                                   size_t start, size_t end) {
+  if (type->kind == BG_TYPE_VOID) {
+    return bg_fail(
+        p, start, end, ANL_DIAG_TYPE_INVALID,
+        "void is only allowed as a function return type or pointer target");
+  }
+  if (type->kind == BG_TYPE_NAMED) {
+    bg_named *entry = type->named;
+    if (entry == NULL) {
+      return bg_fail(p, start, end, ANL_DIAG_E_FFI_ABI,
+                     "unknown named type");
+    }
+    if (entry->state != BG_NAMED_COMPLETE) {
+      const char *nm = entry->emit_name != NULL
+                           ? entry->emit_name
+                           : (entry->tag != NULL ? entry->tag : "<anonymous>");
+      if (entry->state == BG_NAMED_IN_PROGRESS) {
+        return bg_fail(
+            p, start, end, ANL_DIAG_UNSUPPORTED,
+            "recursive by-value %s '%s' is not supported by bindgen",
+            bg_kind_name(entry->kind), nm);
+      }
+      return bg_fail(
+          p, start, end, ANL_DIAG_UNSUPPORTED,
+          "incomplete %s '%s' cannot be used by value in bindgen",
+          bg_kind_name(entry->kind), nm);
+    }
+  }
+  return true;
+}
+
+static bool bg_align_up(size_t value, size_t alignment, size_t *out) {
+  if (alignment == 0u || (alignment & (alignment - 1u)) != 0u ||
+      value > SIZE_MAX - (alignment - 1u)) {
+    return false;
+  }
+  *out = (value + alignment - 1u) & ~(alignment - 1u);
+  return true;
+}
+
+static bool bg_type_layout(bg_parser *p, const bg_type *type, size_t *size,
+                           size_t *align) {
+  switch (type->kind) {
+    case BG_TYPE_SCALAR: {
+      const bg_scalar_info *info = bg_scalar_lookup(type->name);
+      if (info == NULL) {
+        return false;
+      }
+      *size = info->size;
+      *align = info->align;
+      return true;
+    }
+    case BG_TYPE_NAMED: {
+      bg_named *entry = type->named;
+      if (entry == NULL || entry->state != BG_NAMED_COMPLETE ||
+          !entry->layout_ok) {
+        return false;
+      }
+      *size = entry->size;
+      *align = entry->align;
+      return true;
+    }
+    case BG_TYPE_PTR:
+    case BG_TYPE_PTR_CONST:
+      *size = 8u;
+      *align = 8u;
+      return true;
+    case BG_TYPE_VOID:
+      break;
+  }
+  (void)p;
+  return false;
+}
+
+static bool bg_layout_aggregate(bg_parser *p, bg_named *entry,
+                                size_t start, size_t end) {
+  const bool is_union = entry->kind == BG_NAMED_UNION;
+  size_t current = 0;
+  size_t max_size = 0;
+  size_t max_align = 1;
+  for (size_t i = 0; i < entry->field_count; ++i) {
+    bg_field *field = &entry->fields[i];
+    size_t size = 0;
+    size_t align = 0;
+    if (!bg_type_layout(p, &field->type, &size, &align) || size == 0u ||
+        align == 0u) {
+      return bg_fail(p, start, end, ANL_DIAG_E_FFI_ABI,
+                     "aggregate layout overflow or incomplete field type");
+    }
+    if (align > max_align) {
+      max_align = align;
+    }
+    if (is_union) {
+      field->offset = 0;
+      if (size > max_size) {
+        max_size = size;
+      }
+    } else {
+      size_t aligned = 0;
+      if (!bg_align_up(current, align, &aligned) ||
+          size > SIZE_MAX - aligned) {
+        return bg_fail(p, start, end, ANL_DIAG_E_FFI_ABI,
+                       "aggregate layout overflow");
+      }
+      field->offset = aligned;
+      current = aligned + size;
+    }
+  }
+  const size_t raw_size = is_union ? max_size : current;
+  size_t total = 0;
+  if (!bg_align_up(raw_size, max_align, &total) || total == 0u) {
+    return bg_fail(p, start, end, ANL_DIAG_E_FFI_ABI,
+                   "aggregate layout overflow");
+  }
+  entry->size = total;
+  entry->align = max_align;
+  entry->layout_ok = true;
+  return true;
+}
+
+static bool bg_push_field(bg_parser *p, bg_named *entry, bg_field field) {
+  if (entry->field_count == entry->field_cap) {
+    const size_t new_cap = entry->field_cap == 0u ? 4u : entry->field_cap * 2u;
+    bg_field *grown = (bg_field *)bg_alloc(p, new_cap, sizeof(bg_field));
+    if (grown == NULL) {
+      return false;
+    }
+    if (entry->field_count > 0u) {
+      memcpy(grown, entry->fields, entry->field_count * sizeof(bg_field));
+    }
+    entry->fields = grown;
+    entry->field_cap = new_cap;
+  }
+  entry->fields[entry->field_count++] = field;
+  return true;
+}
+
+static bool bg_parse_aggregate_body(bg_parser *p, bg_named *entry) {
+  const size_t open_start = p->tok.start;
+  bg_advance(p); /* consume '{' */
+  while (!p->failed && !bg_is_punct(&p->tok, '}')) {
+    if (p->tok.kind == BG_TOK_EOF) {
+      return bg_fail(p, open_start, p->tok.end, ANL_DIAG_FORMAT,
+                     "unterminated %s definition", bg_kind_name(entry->kind));
+    }
+    if (bg_is_punct(&p->tok, ';')) {
+      bg_advance(p);
+      continue;
+    }
+    bg_type base;
+    if (!bg_parse_type_spec(p, &base, false, false)) {
+      return false;
+    }
+    if (bg_is_punct(&p->tok, ':')) {
+      return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
+                     "bit-fields are not supported by bindgen");
+    }
+    if (bg_is_punct(&p->tok, ';')) {
+      return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
+                     "expected field name");
+    }
+    for (;;) {
+      if (p->failed) {
+        return false;
+      }
+      bg_type field_type;
+      if (!bg_parse_stars(p, base, &field_type)) {
+        return false;
+      }
+      if (p->tok.kind != BG_TOK_IDENT) {
+        return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
+                       "expected field name");
+      }
+      const bg_token name_tok = p->tok;
+      if (!bg_check_lower_type_name(p, &name_tok, "field name")) {
+        return false;
+      }
+      char *field_name = bg_strndup(p, name_tok.text, name_tok.len);
+      if (field_name == NULL) {
+        return false;
+      }
+      bg_advance(p);
+      if (bg_is_punct(&p->tok, ':')) {
+        return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
+                       "bit-fields are not supported by bindgen");
+      }
+      if (bg_is_punct(&p->tok, '[')) {
+        return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
+                       "array types are not supported by bindgen");
+      }
+      if (bg_is_punct(&p->tok, '(')) {
+        return bg_fail(
+            p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
+            "function pointer and callback types are not supported by "
+            "bindgen");
+      }
+      if (!bg_validate_value_type(p, &field_type, name_tok.start,
+                                  name_tok.end)) {
+        return false;
+      }
+      for (size_t i = 0; i < entry->field_count; ++i) {
+        if (entry->fields[i].name_len == name_tok.len &&
+            memcmp(entry->fields[i].name, field_name, name_tok.len) == 0) {
+          return bg_fail(p, name_tok.start, name_tok.end, ANL_DIAG_E_FFI_ABI,
+                         "duplicate field '%.*s'", (int)name_tok.len,
+                         name_tok.text);
+        }
+      }
+      bg_field field;
+      memset(&field, 0, sizeof field);
+      field.name = field_name;
+      field.name_len = name_tok.len;
+      field.type = field_type;
+      if (!bg_push_field(p, entry, field)) {
+        return false;
+      }
+      if (bg_is_punct(&p->tok, ',')) {
+        bg_advance(p);
+        if (bg_is_punct(&p->tok, ';') || bg_is_punct(&p->tok, '}')) {
+          return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
+                         "expected field declarator after ','");
+        }
+        continue;
+      }
+      if (bg_is_punct(&p->tok, ';')) {
+        bg_advance(p);
+        break;
+      }
+      return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
+                     "expected ',' or ';' after field declaration");
+    }
+  }
+  if (p->failed || !bg_is_punct(&p->tok, '}')) {
+    return bg_fail(p, open_start, p->tok.end, ANL_DIAG_FORMAT,
+                   "unterminated %s definition", bg_kind_name(entry->kind));
+  }
+  bg_advance(p); /* consume '}' */
+  if (entry->field_count == 0u) {
+    return bg_fail(p, open_start, p->tok.start, ANL_DIAG_UNSUPPORTED,
+                   "empty %s types are not supported by bindgen",
+                   bg_kind_name(entry->kind));
+  }
+  if (!bg_layout_aggregate(p, entry, open_start, p->tok.start)) {
+    return false;
+  }
+  entry->state = BG_NAMED_COMPLETE;
+  return true;
+}
+
+static bool bg_enum_constant_exists(bg_parser *p, const char *name,
+                                    size_t len) {
+  for (size_t i = 0; i < p->named_count; ++i) {
+    bg_named *entry = p->named[i];
+    if (entry->kind != BG_NAMED_ENUM) {
+      continue;
+    }
+    for (size_t j = 0; j < entry->value_count; ++j) {
+      if (entry->values[j].name_len == len &&
+          memcmp(entry->values[j].name, name, len) == 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+static bool bg_push_enum_value(bg_parser *p, bg_named *entry,
+                               bg_enum_value value) {
+  if (entry->value_count == entry->value_cap) {
+    const size_t new_cap = entry->value_cap == 0u ? 4u : entry->value_cap * 2u;
+    bg_enum_value *grown =
+        (bg_enum_value *)bg_alloc(p, new_cap, sizeof(bg_enum_value));
+    if (grown == NULL) {
+      return false;
+    }
+    if (entry->value_count > 0u) {
+      memcpy(grown, entry->values, entry->value_count * sizeof(bg_enum_value));
+    }
+    entry->values = grown;
+    entry->value_cap = new_cap;
+  }
+  entry->values[entry->value_count++] = value;
+  return true;
+}
+
+static bool bg_decode_int_literal(bg_parser *p, const bg_token *tok,
+                                  uint64_t *out_mag) {
+  const char *s = tok->text;
+  const size_t n = tok->len;
+  if (n == 0u) {
+    return bg_fail(p, tok->start, tok->end, ANL_DIAG_TYPE_INVALID,
+                   "invalid integer literal in enum value");
+  }
+  unsigned base = 10;
+  size_t i = 0;
+  if (s[0] == '0' && n > 1u && (s[1] == 'x' || s[1] == 'X')) {
+    base = 16;
+    i = 2;
+  } else if (s[0] == '0' && n > 1u) {
+    base = 8;
+    i = 1;
+  }
+  uint64_t mag = 0;
+  size_t digits = 0;
+  for (; i < n; ++i) {
+    const unsigned char c = (unsigned char)s[i];
+    unsigned d = 0;
+    if (c >= '0' && c <= '9') {
+      d = (unsigned)(c - '0');
+    } else if (base == 16u && c >= 'a' && c <= 'f') {
+      d = (unsigned)(c - 'a') + 10u;
+    } else if (base == 16u && c >= 'A' && c <= 'F') {
+      d = (unsigned)(c - 'A') + 10u;
+    } else {
+      break;
+    }
+    if (d >= base) {
+      return bg_fail(p, tok->start, tok->end, ANL_DIAG_TYPE_INVALID,
+                     "invalid integer literal in enum value");
+    }
+    if (mag > (UINT64_MAX - (uint64_t)d) / (uint64_t)base) {
+      return bg_fail(p, tok->start, tok->end, ANL_DIAG_TYPE_INVALID,
+                     "integer literal out of range in enum value");
+    }
+    mag = mag * (uint64_t)base + (uint64_t)d;
+    digits += 1u;
+  }
+  if (digits == 0u) {
+    return bg_fail(p, tok->start, tok->end, ANL_DIAG_TYPE_INVALID,
+                   "invalid integer literal in enum value");
+  }
+  for (; i < n; ++i) {
+    const char c = s[i];
+    if (c == 'u' || c == 'U' || c == 'l' || c == 'L') {
+      continue;
+    }
+    return bg_fail(p, tok->start, tok->end, ANL_DIAG_UNSUPPORTED,
+                   "unsupported integer literal suffix in enum value");
+  }
+  *out_mag = mag;
+  return true;
+}
+
+static bool bg_format_enum_value(bg_parser *p, const bg_scalar_info *info,
+                                 bool neg, uint64_t mag, size_t start,
+                                 size_t end, bg_enum_value *out) {
+  char tmp[64];
+  if (info->is_signed) {
+    const uint64_t max_pos =
+        info->bits >= 64u
+            ? (uint64_t)INT64_MAX
+            : (((uint64_t)1u << (info->bits - 1u)) - 1u);
+    const uint64_t max_neg_mag = (uint64_t)1u << (info->bits - 1u);
+    int64_t value = 0;
+    if (neg) {
+      if (mag > max_neg_mag) {
+        return bg_fail(p, start, end, ANL_DIAG_TYPE_INVALID,
+                       "enum value is out of range for underlying type '%s'",
+                       info->name);
+      }
+      value = mag == max_neg_mag ? INT64_MIN : -(int64_t)mag;
+    } else {
+      if (mag > max_pos) {
+        return bg_fail(p, start, end, ANL_DIAG_TYPE_INVALID,
+                       "enum value is out of range for underlying type '%s'",
+                       info->name);
+      }
+      value = (int64_t)mag;
+    }
+    int written = snprintf(tmp, sizeof tmp, "%lld", (long long)value);
+    if (written < 0 || (size_t)written >= sizeof tmp) {
+      p->oom = true;
+      return false;
+    }
+    out->svalue = value;
+    out->uvalue = 0;
+    out->text = bg_strndup(p, tmp, (size_t)written);
+    return out->text != NULL;
+  }
+  const uint64_t max_u =
+      info->bits >= 64u
+          ? UINT64_MAX
+          : (((uint64_t)1u << info->bits) - 1u);
+  if (neg) {
+    return bg_fail(p, start, end, ANL_DIAG_TYPE_INVALID,
+                   "enum value is out of range for underlying type '%s'",
+                   info->name);
+  }
+  if (mag > max_u) {
+    return bg_fail(p, start, end, ANL_DIAG_TYPE_INVALID,
+                   "enum value is out of range for underlying type '%s'",
+                   info->name);
+  }
+  int written = snprintf(tmp, sizeof tmp, "%llu", (unsigned long long)mag);
+  if (written < 0 || (size_t)written >= sizeof tmp) {
+    p->oom = true;
+    return false;
+  }
+  out->svalue = 0;
+  out->uvalue = mag;
+  out->text = bg_strndup(p, tmp, (size_t)written);
+  return out->text != NULL;
+}
+
+static bool bg_next_enum_value(bg_parser *p, const bg_scalar_info *info,
+                               const bg_enum_value *prev, size_t start,
+                               size_t end, bg_enum_value *out) {
+  if (prev == NULL) {
+    out->svalue = 0;
+    out->uvalue = 0;
+    out->text = bg_strndup(p, "0", 1u);
+    return out->text != NULL;
+  }
+  char tmp[64];
+  if (info->is_signed) {
+    const int64_t max_pos =
+        info->bits >= 64u
+            ? INT64_MAX
+            : (((int64_t)1u << (info->bits - 1u)) - 1);
+    if (prev->svalue >= max_pos) {
+      return bg_fail(p, start, end, ANL_DIAG_TYPE_INVALID,
+                     "enum value is out of range for underlying type '%s'",
+                     info->name);
+    }
+    const int64_t value = prev->svalue + 1;
+    int written = snprintf(tmp, sizeof tmp, "%lld", (long long)value);
+    if (written < 0 || (size_t)written >= sizeof tmp) {
+      p->oom = true;
+      return false;
+    }
+    out->svalue = value;
+    out->uvalue = 0;
+    out->text = bg_strndup(p, tmp, (size_t)written);
+    return out->text != NULL;
+  }
+  const uint64_t max_u =
+      info->bits >= 64u
+          ? UINT64_MAX
+          : (((uint64_t)1u << info->bits) - 1u);
+  if (prev->uvalue >= max_u) {
+    return bg_fail(p, start, end, ANL_DIAG_TYPE_INVALID,
+                   "enum value is out of range for underlying type '%s'",
+                   info->name);
+  }
+  const uint64_t value = prev->uvalue + 1u;
+  int written = snprintf(tmp, sizeof tmp, "%llu", (unsigned long long)value);
+  if (written < 0 || (size_t)written >= sizeof tmp) {
+    p->oom = true;
+    return false;
+  }
+  out->svalue = 0;
+  out->uvalue = value;
+  out->text = bg_strndup(p, tmp, (size_t)written);
+  return out->text != NULL;
+}
+
+static bool bg_parse_enum_body(bg_parser *p, bg_named *entry,
+                               bg_type underlying) {
+  const bg_scalar_info *info = bg_scalar_lookup(underlying.name);
+  if (info == NULL || !info->is_integer) {
+    return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
+                   "enum underlying type must be an integer scalar");
+  }
+  entry->underlying = underlying;
+  entry->underlying.is_const = false;
+  const size_t open_start = p->tok.start;
+  bg_advance(p); /* consume '{' */
+  for (;;) {
+    if (p->failed) {
+      return false;
+    }
+    if (p->tok.kind == BG_TOK_EOF) {
+      return bg_fail(p, open_start, p->tok.end, ANL_DIAG_FORMAT,
+                     "unterminated enum definition");
+    }
+    if (bg_is_punct(&p->tok, '}')) {
+      if (entry->value_count == 0u) {
+        return bg_fail(p, open_start, p->tok.end, ANL_DIAG_UNSUPPORTED,
+                       "empty enum types are not supported by bindgen");
+      }
+      bg_advance(p);
+      break;
+    }
+    if (p->tok.kind != BG_TOK_IDENT) {
+      return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
+                     "expected enum constant name");
+    }
+    const bg_token name_tok = p->tok;
+    if (!bg_check_lower_type_name(p, &name_tok, "enum constant")) {
+      return false;
+    }
+    char *name = bg_strndup(p, name_tok.text, name_tok.len);
+    if (name == NULL) {
+      return false;
+    }
+    if (bg_enum_constant_exists(p, name, name_tok.len)) {
+      return bg_fail(p, name_tok.start, name_tok.end, ANL_DIAG_E_FFI_ABI,
+                     "duplicate enum constant '%.*s'", (int)name_tok.len,
+                     name_tok.text);
+    }
+    bg_advance(p);
+    bg_enum_value value;
+    memset(&value, 0, sizeof value);
+    value.name = name;
+    value.name_len = name_tok.len;
+    if (bg_is_punct(&p->tok, '=')) {
+      bg_advance(p);
+      bool neg = false;
+      if (bg_is_punct(&p->tok, '-')) {
+        neg = true;
+        bg_advance(p);
+      } else if (bg_is_punct(&p->tok, '+')) {
+        bg_advance(p);
+      }
+      if (p->tok.kind != BG_TOK_NUMBER) {
+        return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
+                       "expected integer literal in enum value");
+      }
+      const bg_token num_tok = p->tok;
+      bg_advance(p);
+      uint64_t mag = 0;
+      if (!bg_decode_int_literal(p, &num_tok, &mag)) {
+        return false;
+      }
+      if (!bg_format_enum_value(p, info, neg, mag, num_tok.start,
+                                num_tok.end, &value)) {
+        return false;
+      }
+    } else {
+      const bg_enum_value *prev =
+          entry->value_count > 0u
+              ? &entry->values[entry->value_count - 1u]
+              : NULL;
+      if (!bg_next_enum_value(p, info, prev, name_tok.start, name_tok.end,
+                              &value)) {
+        return false;
+      }
+    }
+    if (!bg_push_enum_value(p, entry, value)) {
+      return false;
+    }
+    if (bg_is_punct(&p->tok, ',')) {
+      bg_advance(p);
+      if (bg_is_punct(&p->tok, '}')) {
+        bg_advance(p);
+        break;
+      }
+      continue;
+    }
+    if (bg_is_punct(&p->tok, '}')) {
+      bg_advance(p);
+      break;
+    }
+    return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
+                   "expected ',' or '}' in enum definition");
+  }
+  entry->size = info->size;
+  entry->align = info->align;
+  entry->layout_ok = true;
+  entry->state = BG_NAMED_COMPLETE;
   return true;
 }
 
@@ -789,9 +1886,13 @@ static bool bg_parse_params(bg_parser *p, bg_fn *fn) {
           p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
           "function pointer and callback types are not supported by bindgen");
     }
+    const size_t type_start = p->tok.start;
     bg_param param;
     memset(&param, 0, sizeof param);
     if (!bg_parse_full_type(p, false, &param.type)) {
+      return false;
+    }
+    if (!bg_validate_value_type(p, &param.type, type_start, p->tok.start)) {
       return false;
     }
     if (bg_is_punct(&p->tok, '(')) {
@@ -862,13 +1963,133 @@ static bool bg_push_fn(bg_parser *p, const bg_fn *fn) {
   return true;
 }
 
+static bool bg_push_typedef(bg_parser *p, const char *name, size_t name_len,
+                            bg_type type) {
+  if (p->typedef_count == p->typedef_cap) {
+    const size_t new_cap = p->typedef_cap == 0u ? 8u : p->typedef_cap * 2u;
+    bg_typedef *grown =
+        (bg_typedef *)bg_alloc(p, new_cap, sizeof(bg_typedef));
+    if (grown == NULL) {
+      return false;
+    }
+    if (p->typedef_count > 0u) {
+      memcpy(grown, p->typedefs, p->typedef_count * sizeof(bg_typedef));
+    }
+    p->typedefs = grown;
+    p->typedef_cap = new_cap;
+  }
+  bg_typedef *slot = &p->typedefs[p->typedef_count++];
+  slot->name = name;
+  slot->name_len = name_len;
+  slot->type = type;
+  return true;
+}
+
+static bool bg_parse_typedef(bg_parser *p) {
+  bg_advance(p); /* consume typedef */
+  bg_type base;
+  if (!bg_parse_type_spec(p, &base, true, true)) {
+    return false;
+  }
+  if (bg_is_punct(&p->tok, ';')) {
+    return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
+                   "expected typedef declarator");
+  }
+  for (;;) {
+    if (p->failed) {
+      return false;
+    }
+    bg_type type;
+    if (!bg_parse_stars(p, base, &type)) {
+      return false;
+    }
+    if (p->tok.kind != BG_TOK_IDENT) {
+      return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
+                     "expected typedef name");
+    }
+    const bg_token name_tok = p->tok;
+    if (!bg_is_identifier(name_tok.text, name_tok.len)) {
+      return bg_fail(p, name_tok.start, name_tok.end, ANL_DIAG_FORMAT,
+                     "expected typedef name");
+    }
+    if (bg_is_c_keyword(name_tok.text, name_tok.len)) {
+      return bg_fail(p, name_tok.start, name_tok.end, ANL_DIAG_E_FFI_ABI,
+                     "typedef name '%.*s' is a C keyword",
+                     (int)name_tok.len, name_tok.text);
+    }
+    char *name = bg_strndup(p, name_tok.text, name_tok.len);
+    if (name == NULL) {
+      return false;
+    }
+    if (bg_find_typedef(p, name_tok.text, name_tok.len) != NULL) {
+      return bg_fail(p, name_tok.start, name_tok.end, ANL_DIAG_E_FFI_ABI,
+                     "duplicate typedef '%.*s'", (int)name_tok.len,
+                     name_tok.text);
+    }
+    if (base.kind == BG_TYPE_NAMED && base.named != NULL &&
+        base.named->tag == NULL && base.named->emit_name == NULL) {
+      if (type.kind != BG_TYPE_NAMED || type.named != base.named) {
+        return bg_fail(
+            p, name_tok.start, name_tok.end, ANL_DIAG_UNSUPPORTED,
+            "typedef of anonymous %s must name the type directly",
+            bg_kind_name(base.named->kind));
+      }
+      if (!bg_is_lower_name(name_tok.text, name_tok.len)) {
+        return bg_fail(
+            p, name_tok.start, name_tok.end, ANL_DIAG_E_FFI_ABI,
+            "anonymous %s typedef name '%.*s' is not a lowercase identifier "
+            "required for an .anlbind binding ID",
+            bg_kind_name(base.named->kind), (int)name_tok.len,
+            name_tok.text);
+      }
+      if (bg_emitted_name_exists(p, name_tok.text, name_tok.len)) {
+        return bg_fail(p, name_tok.start, name_tok.end, ANL_DIAG_E_FFI_ABI,
+                       "duplicate type name '%.*s'", (int)name_tok.len,
+                       name_tok.text);
+      }
+      base.named->emit_name = name;
+    }
+    if (type.kind == BG_TYPE_VOID) {
+      return bg_fail(p, name_tok.start, name_tok.end, ANL_DIAG_UNSUPPORTED,
+                     "typedef of void is not supported by bindgen");
+    }
+    bg_advance(p);
+    if (bg_is_punct(&p->tok, '[')) {
+      return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
+                     "array types are not supported by bindgen");
+    }
+    if (bg_is_punct(&p->tok, '(')) {
+      return bg_fail(
+          p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
+          "function pointer and callback types are not supported by bindgen");
+    }
+    if (!bg_push_typedef(p, name, name_tok.len, type)) {
+      return false;
+    }
+    if (bg_is_punct(&p->tok, ',')) {
+      bg_advance(p);
+      if (bg_is_punct(&p->tok, ';')) {
+        return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
+                       "expected typedef name after ','");
+      }
+      continue;
+    }
+    if (bg_is_punct(&p->tok, ';')) {
+      bg_advance(p);
+      break;
+    }
+    return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
+                   "expected ',' or ';' after typedef declaration");
+  }
+  return true;
+}
+
 static bool bg_parse_declaration(bg_parser *p) {
   while (bg_tok_is(&p->tok, "extern")) {
     bg_advance(p);
   }
   if (bg_tok_is(&p->tok, "typedef")) {
-    return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
-                   "typedef declarations are not supported by bindgen");
+    return bg_parse_typedef(p);
   }
   if (bg_tok_is(&p->tok, "static") || bg_tok_is(&p->tok, "inline")) {
     return bg_fail(
@@ -880,14 +2101,31 @@ static bool bg_parse_declaration(bg_parser *p) {
     bg_advance(p);
     return true;
   }
-  bg_type ret;
-  if (!bg_parse_full_type(p, true, &ret)) {
+  const bool started_tag =
+      bg_tok_is(&p->tok, "struct") || bg_tok_is(&p->tok, "union") ||
+      bg_tok_is(&p->tok, "enum");
+  bg_type base;
+  if (!bg_parse_type_spec(p, &base, false, started_tag)) {
     return false;
   }
-  if (bg_is_punct(&p->tok, '(')) {
+  if (started_tag && bg_is_punct(&p->tok, ';')) {
+    bg_advance(p);
+    return true;
+  }
+  if (base.kind == BG_TYPE_NAMED && base.named != NULL &&
+      base.named->emit_name == NULL) {
     return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
-                   "function pointer declarations are not supported by "
-                   "bindgen");
+                   "anonymous %s types are not supported by bindgen",
+                   bg_kind_name(base.named->kind));
+  }
+  const size_t type_start = p->tok.start;
+  bg_type ret;
+  if (!bg_parse_stars(p, base, &ret)) {
+    return false;
+  }
+  if (ret.kind != BG_TYPE_VOID &&
+      !bg_validate_value_type(p, &ret, type_start, p->tok.start)) {
+    return false;
   }
   if (p->tok.kind != BG_TOK_IDENT) {
     return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
@@ -1005,21 +2243,118 @@ static bool bg_append_quoted(anl_buf *out, const char *text) {
   return anl_buf_append_byte(out, (unsigned char)'"');
 }
 
-static bool bg_append_type(anl_buf *out, bg_type type) {
-  const char *name = type.scalar != NULL ? type.scalar : "c-void";
-  if (type.kind == BG_TYPE_SCALAR || type.kind == BG_TYPE_VOID) {
-    return bg_append_str(out, name);
+static bool bg_append_size(anl_buf *out, size_t value) {
+  char tmp[32];
+  int written = snprintf(tmp, sizeof tmp, "%zu", value);
+  if (written < 0 || (size_t)written >= sizeof tmp) {
+    return false;
   }
-  const char *head = type.kind == BG_TYPE_PTR_CONST ? "(ptr-const "
-                                                     : "(ptr ";
-  return bg_append_str(out, head) && bg_append_str(out, name) &&
-         anl_buf_append_byte(out, (unsigned char)')');
+  return anl_buf_append(out, tmp, (size_t)written);
+}
+
+static bool bg_append_type(anl_buf *out, const bg_type *type) {
+  switch (type->kind) {
+    case BG_TYPE_SCALAR:
+      return type->name != NULL && bg_append_str(out, type->name);
+    case BG_TYPE_VOID:
+      return bg_append_str(out, "c-void");
+    case BG_TYPE_NAMED:
+      return type->named != NULL && type->named->emit_name != NULL &&
+             bg_append_str(out, type->named->emit_name);
+    case BG_TYPE_PTR:
+    case BG_TYPE_PTR_CONST: {
+      const char *head = type->kind == BG_TYPE_PTR_CONST ? "(ptr-const "
+                                                          : "(ptr ";
+      if (!bg_append_str(out, head)) {
+        return false;
+      }
+      bool ok = false;
+      if (type->inner_kind == BG_TYPE_VOID) {
+        ok = bg_append_str(out, "c-void");
+      } else if (type->inner_kind == BG_TYPE_SCALAR) {
+        ok = type->inner_name != NULL && bg_append_str(out, type->inner_name);
+      } else if (type->inner_kind == BG_TYPE_NAMED) {
+        ok = type->inner_named != NULL &&
+             type->inner_named->emit_name != NULL &&
+             bg_append_str(out, type->inner_named->emit_name);
+      }
+      return ok && anl_buf_append_byte(out, (unsigned char)')');
+    }
+  }
+  return false;
+}
+
+static bool bg_emit_named_type(anl_buf *out, const bg_named *entry) {
+  if (!bg_append_str(out, "    (type ")) {
+    return false;
+  }
+  if (entry->state != BG_NAMED_COMPLETE) {
+    return bg_append_str(out, "opaque ") &&
+           bg_append_str(out, entry->emit_name) &&
+           anl_buf_append_byte(out, (unsigned char)')');
+  }
+  if (!bg_append_str(out, bg_kind_name(entry->kind)) ||
+      !anl_buf_append_byte(out, (unsigned char)' ') ||
+      !bg_append_str(out, entry->emit_name)) {
+    return false;
+  }
+  if (entry->kind == BG_NAMED_ENUM) {
+    if (!bg_append_str(out, "\n      (underlying ") ||
+        !bg_append_type(out, &entry->underlying) ||
+        !bg_append_str(out, ")")) {
+      return false;
+    }
+    for (size_t i = 0; i < entry->value_count; ++i) {
+      const bg_enum_value *value = &entry->values[i];
+      if (!bg_append_str(out, "\n      (value ") ||
+          !bg_append_str(out, value->name) ||
+          !anl_buf_append_byte(out, (unsigned char)' ') ||
+          !bg_append_str(out, value->text) ||
+          !bg_append_str(out, ")")) {
+        return false;
+      }
+    }
+    return bg_append_str(out, "\n      (layout-check (size ") &&
+           bg_append_size(out, entry->size) &&
+           bg_append_str(out, ") (align ") &&
+           bg_append_size(out, entry->align) &&
+           bg_append_str(out, ")))");
+  }
+  for (size_t i = 0; i < entry->field_count; ++i) {
+    const bg_field *field = &entry->fields[i];
+    if (!bg_append_str(out, "\n      (field ") ||
+        !bg_append_str(out, field->name) ||
+        !anl_buf_append_byte(out, (unsigned char)' ') ||
+        !bg_append_type(out, &field->type) ||
+        !bg_append_str(out, ")")) {
+      return false;
+    }
+  }
+  if (!bg_append_str(out, "\n      (layout-check (size ") ||
+      !bg_append_size(out, entry->size) ||
+      !bg_append_str(out, ") (align ") ||
+      !bg_append_size(out, entry->align) ||
+      !bg_append_str(out, ")")) {
+    return false;
+  }
+  for (size_t i = 0; i < entry->field_count; ++i) {
+    const bg_field *field = &entry->fields[i];
+    if (!bg_append_str(out, " (offset ") ||
+        !bg_append_str(out, field->name) ||
+        !anl_buf_append_byte(out, (unsigned char)' ') ||
+        !bg_append_size(out, field->offset) ||
+        !bg_append_str(out, ")")) {
+      return false;
+    }
+  }
+  return bg_append_str(out, "))");
 }
 
 static bool bg_emit_fn(anl_buf *out, const bg_fn *fn) {
   if (!bg_append_str(out, "    (fn ") || !bg_append_str(out, fn->symbol) ||
       !bg_append_str(out, "\n      (symbol ") ||
-      !bg_append_quoted(out, fn->symbol) || !bg_append_str(out, ")\n      (params")) {
+      !bg_append_quoted(out, fn->symbol) ||
+      !bg_append_str(out, ")\n      (params")) {
     return false;
   }
   for (size_t i = 0; i < fn->param_count; ++i) {
@@ -1028,21 +2363,29 @@ static bool bg_emit_fn(anl_buf *out, const bg_fn *fn) {
         !anl_buf_append_byte(out, (unsigned char)'(') ||
         !bg_append_str(out, param->name) ||
         !anl_buf_append_byte(out, (unsigned char)' ') ||
-        !bg_append_type(out, param->type) ||
+        !bg_append_type(out, &param->type) ||
         !anl_buf_append_byte(out, (unsigned char)')')) {
       return false;
     }
   }
   return anl_buf_append_byte(out, (unsigned char)')') &&
          bg_append_str(out, "\n      (ret ") &&
-         bg_append_type(out, fn->ret) &&
-         bg_append_str(out, ")\n      (effects unknown)\n      (unwind none))\n");
+         bg_append_type(out, &fn->ret) &&
+         bg_append_str(
+             out,
+             ")\n      (effects unknown)\n      (unwind none))\n");
 }
 
 static int bg_fn_cmp(const void *a, const void *b) {
   const bg_fn *fa = (const bg_fn *)a;
   const bg_fn *fb = (const bg_fn *)b;
   return strcmp(fa->symbol, fb->symbol);
+}
+
+static int bg_named_ptr_cmp(const void *a, const void *b) {
+  const bg_named *na = *(const bg_named *const *)a;
+  const bg_named *nb = *(const bg_named *const *)b;
+  return strcmp(na->emit_name, nb->emit_name);
 }
 
 static bool bg_emit(bg_parser *p, const anl_bindgen_options *options,
@@ -1067,7 +2410,45 @@ static bool bg_emit(bg_parser *p, const anl_bindgen_options *options,
       return false;
     }
   }
-  if (!bg_append_str(out, ")\n  (functions\n")) {
+  if (!bg_append_str(out, ")")) {
+    p->oom = true;
+    return false;
+  }
+  size_t emitted_count = 0;
+  for (size_t i = 0; i < p->named_count; ++i) {
+    if (p->named[i]->emit_name != NULL) {
+      emitted_count += 1u;
+    }
+  }
+  if (emitted_count > 0u) {
+    bg_named **ordered =
+        (bg_named **)bg_alloc(p, emitted_count, sizeof(bg_named *));
+    if (ordered == NULL) {
+      return false;
+    }
+    size_t index = 0;
+    for (size_t i = 0; i < p->named_count; ++i) {
+      if (p->named[i]->emit_name != NULL) {
+        ordered[index++] = p->named[i];
+      }
+    }
+    qsort(ordered, emitted_count, sizeof(bg_named *), bg_named_ptr_cmp);
+    if (!bg_append_str(out, "\n  (types\n")) {
+      p->oom = true;
+      return false;
+    }
+    for (size_t i = 0; i < emitted_count; ++i) {
+      if (!bg_emit_named_type(out, ordered[i]) ||
+          !anl_buf_append_byte(out, (unsigned char)'\n')) {
+        p->oom = true;
+        return false;
+      }
+    }
+    if (!bg_append_str(out, "  )\n  (functions\n")) {
+      p->oom = true;
+      return false;
+    }
+  } else if (!bg_append_str(out, "\n  (functions\n")) {
     p->oom = true;
     return false;
   }
@@ -1102,6 +2483,9 @@ anl_status anl_bindgen_header(anl_arena *arena, const char *source,
   if (!bg_validate_options(&p, options)) {
     return p.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
   }
+  p.baseline_abi =
+      strcmp(options->target, "x86_64-unknown-linux-gnu") == 0 &&
+      strcmp(options->c_abi, "sysv-amd64-v1") == 0;
   p.tok = bg_lex(&p);
   while (!p.failed && p.tok.kind != BG_TOK_EOF) {
     if (!bg_parse_declaration(&p)) {

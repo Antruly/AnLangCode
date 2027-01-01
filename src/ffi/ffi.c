@@ -113,6 +113,56 @@ static bool parse_size_atom(const anl_sexpr *e, size_t *out) {
   return true;
 }
 
+static bool parse_signed_atom(const anl_sexpr *e, bool *negative,
+                              uint64_t *magnitude) {
+  if (!is_atom(e) || e->as.atom.len == 0) {
+    return false;
+  }
+  size_t start = 0;
+  bool neg = false;
+  if (e->as.atom.data[0] == '-') {
+    neg = true;
+    start = 1;
+    if (e->as.atom.len == 1) {
+      return false;
+    }
+  }
+  uint64_t value = 0;
+  for (size_t i = start; i < e->as.atom.len; ++i) {
+    const char c = e->as.atom.data[i];
+    if (c < '0' || c > '9') {
+      return false;
+    }
+    const uint64_t digit = (uint64_t)(c - '0');
+    if (value > (UINT64_MAX - digit) / 10u) {
+      return false;
+    }
+    value = value * 10u + digit;
+  }
+  *negative = neg;
+  *magnitude = value;
+  return true;
+}
+
+static bool ffi_enum_value_fits(const anl_ffi_type *type, bool negative,
+                                uint64_t magnitude) {
+  const unsigned bits = type->bits;
+  if (bits == 0u || bits > 64u) {
+    return false;
+  }
+  if (type->is_signed) {
+    const uint64_t max_pos =
+        bits >= 64u ? (uint64_t)INT64_MAX
+                    : (((uint64_t)1u << (bits - 1u)) - 1u);
+    const uint64_t max_neg_mag = (uint64_t)1u << (bits - 1u);
+    return negative ? magnitude <= max_neg_mag : magnitude <= max_pos;
+  }
+  const uint64_t max_u = bits >= 64u
+                             ? UINT64_MAX
+                             : (((uint64_t)1u << bits) - 1u);
+  return !negative && magnitude <= max_u;
+}
+
 static const anl_ffi_scalar_entry *target_scalar(const anl_ffi_target *target,
                                                 const char *name,
                                                 size_t len) {
@@ -484,8 +534,44 @@ static bool ffi_layout_named(anl_ffi_parser *p, const anl_ffi_target *target,
     const anl_ffi_scalar_entry *scalar = target_scalar(
         target, underlying->as.list.items[1]->as.atom.data,
         underlying->as.list.items[1]->as.atom.len);
-    if (scalar == NULL ||
-        !ffi_validate_layout_check(p, decl, &scalar->type, NULL, 0)) {
+    if (scalar == NULL || scalar->type.kind != ANL_FFI_INT) {
+      return ffi_fail(p, decl, ANL_DIAG_E_FFI_ABI, "FFI",
+                      "enum underlying type must be an integer scalar");
+    }
+    for (size_t i = 3; i < decl->as.list.len; ++i) {
+      const anl_sexpr *item = decl->as.list.items[i];
+      if (is_form(item, "underlying") || is_form(item, "layout-check")) {
+        continue;
+      }
+      if (!is_form(item, "value") || item->as.list.len != 3 ||
+          !is_atom(item->as.list.items[1])) {
+        return ffi_fail(p, item, ANL_DIAG_FORMAT, "FFI",
+                        "malformed enum value");
+      }
+      const anl_sexpr *vname = item->as.list.items[1];
+      for (size_t j = 3; j < i; ++j) {
+        const anl_sexpr *prev = decl->as.list.items[j];
+        if (is_form(prev, "value") && prev->as.list.len >= 2 &&
+            is_atom(prev->as.list.items[1]) &&
+            prev->as.list.items[1]->as.atom.len == vname->as.atom.len &&
+            memcmp(prev->as.list.items[1]->as.atom.data, vname->as.atom.data,
+                   vname->as.atom.len) == 0) {
+          return ffi_fail(p, item, ANL_DIAG_E_FFI_ABI, "FFI",
+                          "duplicate enum value name");
+        }
+      }
+      bool negative = false;
+      uint64_t magnitude = 0;
+      if (!parse_signed_atom(item->as.list.items[2], &negative, &magnitude)) {
+        return ffi_fail(p, item, ANL_DIAG_FORMAT, "FFI",
+                        "invalid enum value integer");
+      }
+      if (!ffi_enum_value_fits(&scalar->type, negative, magnitude)) {
+        return ffi_fail(p, item, ANL_DIAG_E_FFI_ABI, "FFI",
+                        "enum value out of range for underlying type");
+      }
+    }
+    if (!ffi_validate_layout_check(p, decl, &scalar->type, NULL, 0)) {
       return false;
     }
     named->type = scalar->type;
@@ -549,6 +635,14 @@ static bool ffi_layout_named(anl_ffi_parser *p, const anl_ffi_target *target,
       }
       offsets[field_index] = aligned;
       current = aligned + field_type.size;
+    }
+    for (size_t j = 0; j < field_index; ++j) {
+      if (fields[j].name_len == field->as.list.items[1]->as.atom.len &&
+          memcmp(fields[j].name, field->as.list.items[1]->as.atom.data,
+                 fields[j].name_len) == 0) {
+        return ffi_fail(p, field, ANL_DIAG_E_FFI_ABI, "FFI",
+                        "duplicate field name");
+      }
     }
     fields[field_index].name = field->as.list.items[1]->as.atom.data;
     fields[field_index].name_len = field->as.list.items[1]->as.atom.len;
@@ -616,9 +710,20 @@ static bool ffi_parse_type(anl_ffi_parser *p, const anl_ffi_target *target,
       return ffi_fail(p, expr, ANL_DIAG_FORMAT, "FFI",
                       "pointer type takes one argument");
     }
-    anl_ffi_type inner;
-    if (!ffi_parse_type(p, target, table, items[1], &inner)) {
-      return false;
+    const anl_sexpr *pointee = items[1];
+    if (is_atom(pointee)) {
+      if (!atom_is(pointee, "c-void") &&
+          target_scalar(target, pointee->as.atom.data,
+                        pointee->as.atom.len) == NULL &&
+          ffi_find_named(table, pointee) == NULL) {
+        return ffi_fail(p, pointee, ANL_DIAG_E_FFI_ABI, "FFI",
+                        "unknown FFI type name");
+      }
+    } else {
+      anl_ffi_type inner;
+      if (!ffi_parse_type(p, target, table, pointee, &inner)) {
+        return false;
+      }
     }
     out->kind = ANL_FFI_POINTER;
     out->size = target->pointer_size;
