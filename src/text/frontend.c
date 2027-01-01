@@ -6054,7 +6054,16 @@ static bool lower_closure_expr(anl_fn_gen *g, const anl_sexpr *expr,
           nested_borrow_mut ? var->type->as.list.items[2] : var->type;
       const bool capture_closure_value =
           is_list(capture_type) && type_is_closure_expr(capture_type);
+      /* S3b-g: a non-lift outer closure may move-capture a direct local
+       * aggregate (struct field / enum payload / fixed array element) whose
+       * type contains borrow-mut closures; the aggregate's transferred
+       * exclusive loans live as long as the outer closure. Lift bodies and
+       * non-move captures of such containers stay rejected. */
+      const bool move_borrow_mut_container =
+          is_move_cap && !g->closure_lift &&
+          type_contains_borrow_mut_closure(ctx, capture_type, 0u);
       if (type_contains_borrow_mut_closure(ctx, capture_type, 0u) &&
+          !move_borrow_mut_container &&
           !(is_move_cap && capture_closure_value)) {
         return fail_code(ctx, cap, ANL_DIAG_UNSUPPORTED, "TYPE",
                          "nested closure captures of borrow-mut closures are "
@@ -12756,6 +12765,15 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
           ref->place_owner < g->var_count) {
         deref_owner = &g->vars[ref->place_owner];
       }
+    }
+    if (deref_owner != NULL && deref_owner->is_move_capture) {
+      /* A move capture is restored from the environment on every call, so a
+       * non-Copy move-out through a slice/index binding would read a moved
+       * out slot on the second invocation.  Keep it rejected like the get/
+       * match extraction paths. */
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_INVALID, "ANL",
+                       "cannot move out of owned closure capture; use set "
+                       "or return a copied value");
     }
     if (deref_owner != NULL && inner_bmut_count > 0u &&
         deref_owner->borrowed_source_count > 0u) {

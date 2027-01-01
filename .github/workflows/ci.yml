@@ -230,6 +230,8 @@ jobs:
         run: make closures-borrow-mut-aggregate-test
       - name: Nested inner mutable-borrow closure capture dual-backend and ASan/LSan gate
         run: make closures-borrow-mut-inner-test
+      - name: Outer closure move capture of mutable-borrow closure aggregates dual-backend and ASan/LSan gate
+        run: make closures-borrow-mut-outer-agg-test
       - name: Unsafe closure minimal slice dual-backend and ASan/LSan gate
         run: make closures-unsafe-test
       - name: Closure interop rejection contracts and interface/cache audit gate

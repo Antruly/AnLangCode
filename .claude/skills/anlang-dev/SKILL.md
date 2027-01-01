@@ -34,6 +34,7 @@ make closures-borrow-mut-reborrow-test # S3b-c mutable-borrow capture reborrow d
 make closures-borrow-mut-nested-test # S3b-d outer closure move capture of nested mutable-borrow closure dual-backend/ASan gate (`tests/closures_borrow_mut_nested_smoke.py`, `CLOSURES_BORROW_MUT_NESTED_OK`)
 make closures-borrow-mut-aggregate-test # S3b-e local aggregate storage of mutable-borrow closures dual-backend/ASan gate (`tests/closures_borrow_mut_aggregate_smoke.py`, `CLOSURES_BORROW_MUT_AGGREGATE_OK`)
 make closures-borrow-mut-inner-test # S3b-f nested inner mutable-borrow closure capture dual-backend/ASan gate (`tests/closures_borrow_mut_inner_smoke.py`, `CLOSURES_BORROW_MUT_INNER_OK`)
+make closures-borrow-mut-outer-agg-test # S3b-g outer closure move capture of mutable-borrow closure aggregates dual-backend/ASan gate (`tests/closures_borrow_mut_outer_agg_smoke.py`, `CLOSURES_BORROW_MUT_OUTER_AGG_OK`)
 make closures-unsafe-test # S3c unsafe closure minimal slice dual-backend/ASan gate (`tests/closures_unsafe_smoke.py`, `CLOSURES_UNSAFE_OK`)
 make closures-interop-test # S4-a/S4-b closure interop rejection contract and cache/interface audit gate (`tests/closures_interop_smoke.py`, `CLOSURES_INTEROP_OK`)
 make closures-fuzz-test # S6 closure fuzz/negative-corpus and valid-program dual-backend/ASan gate, including malformed `.anh` interface import/mutation corpus (`tests/closures_fuzz_smoke.py`, `CLOSURES_FUZZ_OK`)

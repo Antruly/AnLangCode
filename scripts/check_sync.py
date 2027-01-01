@@ -1132,6 +1132,29 @@ if ("closures-borrow-mut-inner-test" not in completion_doc or
     errors.append("docs/LANGUAGE_COMPLETION.md missing closure borrow-mut inner gate reference")
 if "closures-borrow-mut-inner-test" not in skill_dev:
     errors.append(".claude/skills/anlang-dev/SKILL.md missing closures-borrow-mut-inner-test entry")
+if ("closures-borrow-mut-outer-agg-test" not in ai_doc or
+        "tests/closures_borrow_mut_outer_agg_smoke.py" not in ai_doc or
+        "CLOSURES_BORROW_MUT_OUTER_AGG_OK" not in ai_doc):
+    errors.append("docs/AI_TOOLING.md missing closure borrow-mut outer agg test entry")
+if ("closures-borrow-mut-outer-agg-test" not in makefile or
+        "tests/closures_borrow_mut_outer_agg_smoke.py" not in makefile):
+    errors.append("Makefile missing closures-borrow-mut-outer-agg-test target")
+if "make closures-borrow-mut-outer-agg-test" not in ci_text:
+    errors.append("CI workflow missing make closures-borrow-mut-outer-agg-test step")
+if not (ROOT / "tests" / "closures_borrow_mut_outer_agg_smoke.py").is_file():
+    errors.append("tests/closures_borrow_mut_outer_agg_smoke.py missing")
+for needle in ("make closures-borrow-mut-outer-agg-test",
+               "tests/closures_borrow_mut_outer_agg_smoke.py",
+               "CLOSURES_BORROW_MUT_OUTER_AGG_OK", "S3b-g"):
+    if needle not in closures_doc:
+        errors.append(f"docs/CLOSURES.md missing S3b-g closure note {needle!r}")
+if "closures-borrow-mut-outer-agg-test" not in (ROOT / "CHANGELOG.md").read_text():
+    errors.append("CHANGELOG.md missing closures-borrow-mut-outer-agg-test entry")
+if ("closures-borrow-mut-outer-agg-test" not in completion_doc or
+        "tests/closures_borrow_mut_outer_agg_smoke.py" not in completion_doc):
+    errors.append("docs/LANGUAGE_COMPLETION.md missing closure borrow-mut outer agg gate reference")
+if "closures-borrow-mut-outer-agg-test" not in skill_dev:
+    errors.append(".claude/skills/anlang-dev/SKILL.md missing closures-borrow-mut-outer-agg-test entry")
 if ("closures-unsafe-test" not in ai_doc or
         "tests/closures_unsafe_smoke.py" not in ai_doc or
         "CLOSURES_UNSAFE_OK" not in ai_doc):

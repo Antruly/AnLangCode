@@ -600,6 +600,30 @@ def test_positive_borrow_mut():
              "stderr=" + repr(rn.stderr))
     POS += 1
 
+    # S3b-g: an outer closure move-captures a local aggregate holding a
+    # borrow-mut closure; the transferred exclusive loan lives as long as the
+    # outer closure and the source is reusable after it is dropped.
+    check_positive_dual("agg_outer_move_capture", '''(anl 1
+  (module smoke.bmut_agg_outer)
+  (type struct Holder
+    (field f (closure (regions r) (params) (ret u32) (effects)
+                      (captures (borrow-mut r u32)))))
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (write x (add (deref x) (const u32 4)))
+              (return (deref x))))
+    (let h (make Holder (field f f)))
+    (let g (closure (params) (ret u32) (effects) (captures (move h))
+              (let r (call.fn (get h f)))
+              (return r)))
+    (let a (call.fn g))
+    (let b (call.fn g))
+    (drop g)
+    (set x (const u32 100))
+    (return (add a (add b x)))))
+''', expected_ret=114)
+
     low = run([ANLANG, "lower", p])
     ltext = low.stdout.decode("utf-8", "replace")
     if low.returncode != 0 or low.stderr:
@@ -1376,7 +1400,14 @@ def test_negative_borrow_mut():
        "moving a borrow-mut closure out of an aggregate holding multiple "
        "borrow-mut closures is not supported in this version")
 
-    expect_reject("agg_by_value_capture", agg_header.replace("AGG_MOD", "cap") + '''(let g (closure (params) (ret u32) (effects) (captures (move h))
+    expect_reject("agg_by_value_capture", agg_header.replace("AGG_MOD", "cap") + '''(let g (closure (params) (ret u32) (effects) (captures h)
+              (return (const u32 0))))
+    (drop g)
+    (return (const u32 0))))
+''', "E_UNSUPPORTED", "TYPE",
+       "nested closure captures of borrow-mut closures are not supported in this version")
+
+    expect_reject("agg_shared_borrow_capture", agg_header.replace("AGG_MOD", "capb") + '''(let g (closure (params) (ret u32) (effects) (captures (borrow h))
               (return (const u32 0))))
     (drop g)
     (return (const u32 0))))

@@ -593,6 +593,28 @@ def test_positive_aggregate():
     (return (add r x))))
 ''', expected_ret=107)
 
+    # S3b-g: an outer closure move-captures the local aggregate holding a
+    # borrow-mut closure; the exclusive loan rides on the outer closure.
+    check_positive_dual("outer_move_capture", r'''(anl 1
+  (module smoke.bma_outer_move)
+  (type struct Holder
+    (field f (closure (regions r) (params) (ret u32) (effects)
+                      (captures (borrow-mut r u32)))))
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (write x (add (deref x) (const u32 4)))
+              (return (deref x))))
+    (let h (make Holder (field f f)))
+    (let g (closure (params) (ret u32) (effects) (captures (move h))
+              (let r (call.fn (get h f)))
+              (return r)))
+    (let a (call.fn g))
+    (drop g)
+    (set x (const u32 100))
+    (return (add a x))))
+''', expected_ret=105)
+
     # Import rewrite: imported module constructs/calls/drops aggregate-held
     # borrow-mut closures and extracts/configures sources.
     d = TMP / "import_case"
@@ -871,14 +893,6 @@ def test_negative_aggregate():
 ''', "E_UNSUPPORTED", "TYPE",
        "moving a borrow-mut closure out of an aggregate holding multiple "
        "borrow-mut closures is not supported in this version")
-
-    expect_reject("capture_aggregate_by_move",
-                  agg_header.replace("MOD", "capm") + r'''(let g (closure (params) (ret u32) (effects) (captures (move h))
-              (return (const u32 0))))
-    (drop g)
-    (return (const u32 0))))
-''', "E_UNSUPPORTED", "TYPE",
-       "nested closure captures of borrow-mut closures are not supported in this version")
 
     expect_reject("capture_aggregate_by_value",
                   agg_header.replace("MOD", "capv") + r'''(let g (closure (params) (ret u32) (effects) (captures h)

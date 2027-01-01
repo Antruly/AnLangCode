@@ -11,6 +11,35 @@ conventional commit subjects.
 
 ### Added
 
+- Outer closure move capture of mutable-borrow closure aggregates S3b-g slice
+  (`docs/CLOSURES.md`, `make closures-borrow-mut-outer-agg-test` /
+  `tests/closures_borrow_mut_outer_agg_smoke.py`, marker
+  `CLOSURES_BORROW_MUT_OUTER_AGG_OK`): an outer closure can now move-capture a
+  direct local aggregate (struct field, enum payload or fixed array element,
+  including nested struct-in-struct values) whose type contains `(borrow-mut
+  x)` closures via `(captures (move h))`. The aggregate's transferred
+  exclusive loans ride on the outer closure value (frontend `borrowed_sources`
+  transfer and validator `capture.env (move P)` cap-loan carriers), are
+  enforced against reads/writes/drops/shared borrows and second exclusive
+  captures of the sources while the outer closure is alive, and end exactly
+  once when the outer closure is dropped or consumed across a synchronous
+  call, after which the sources are reusable. The outer lift body calls the
+  contained closure through the struct field (`(call.fn (get h f))`, repeated
+  calls supported), outer closures can be stored back into local aggregates
+  and extracted, and mixed Copy/move captures plus import rewriting keep
+  dual-backend line-by-line parity with no runtime region/loan instructions
+  and no new alias attributes. Stable rejections keep by-value/shared-borrow
+  capture of such aggregates, aggregate call arguments, outer closure return
+  escape, lift-body aggregate move capture, `set` into owned capture slots,
+  move-out extraction (`get`/`match`/slice deref) from move captures (a new
+  frontend guard also rejects non-Copy deref move-outs through slice/index
+  bindings rooted in any move capture), double drop, use-after-move and
+  unconsumed values; Core `.anlir` positives/negatives, ASan/LSan and
+  deterministic emit-llvm/no-closure byte stability are covered. The S3b-a and
+  S3b-e gates convert their old aggregate move-capture rejection negatives
+  into dual-backend positives and add by-value/shared-borrow replacement
+  negatives; `docs/AI_TOOLING.md`, `docs/LANGUAGE_COMPLETION.md`, Makefile,
+  CI, `scripts/check_sync.py`, skills and this changelog are synced.
 - Offline C header bindgen local quoted `#include` resolution (ABI-01 / issue
   #109; `src/ffi/bindgen.c`, `include/anlangc/bindgen.h`, `src/main.c`,
   `tests/bindgen_smoke.py`): `anlangc bindgen` now resolves quoted local

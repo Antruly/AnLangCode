@@ -4312,10 +4312,18 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
       }
       const anl_sexpr *place = cap->as.list.items[want - 1u];
       const anl_sem_type *place_type = expr_sem_type(fnv, place);
+      /* S3b-g: a move capture may also take a direct local aggregate value
+       * that carries exclusive cap loans for borrow-mut closures; the loan
+       * set rides on the operand place and transfers to the environment
+       * temporary below, ending when the outer closure is dropped or
+       * consumed. */
+      const bool move_cap_carrier =
+          is_move && place_type != NULL &&
+          (place_type->kind == ANL_SEM_CLOSURE ||
+           cap_set_for_operand_state(fnv, state, place) != NULL);
       if (type_contains_borrow_mut_closure(fnv->validator->checker,
                                            place_type, 0) &&
-          !(is_move && place_type != NULL &&
-            place_type->kind == ANL_SEM_CLOSURE)) {
+          !move_cap_carrier) {
         if (report) {
           val_fail(fnv->validator, place, ANL_DIAG_UNSUPPORTED, "TYPE",
                    "nested closure captures of borrow-mut closures are not "
