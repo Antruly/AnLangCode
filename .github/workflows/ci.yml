@@ -77,10 +77,11 @@ jobs:
     name: Build, functional tests and sanitizers
     runs-on: ubuntu-24.04
     # The job runs the functional suite, sanitizers, ABI and all closure
-    # dual-backend gates single-file; ~24 min on an uncontended runner and
-    # over 30 min when the stdlib shards and evidence job compete for the
-    # same 2-core allocation.
-    timeout-minutes: 60
+    # dual-backend gates single-file; ~24 min on an uncontended runner, over
+    # 30 min when the stdlib shards and evidence job compete for the same
+    # 2-core allocation, and observed 45+ min before reaching the agent gates
+    # under sustained shared-runner throttling.
+    timeout-minutes: 120
     env:
       CC: clang
     steps:
