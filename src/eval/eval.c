@@ -7318,6 +7318,14 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     return eval_method_make_dyn(ev, frame, form);
   }
   if (atom_is(head, "drop") && len == 2) {
+    if (!(is_atom(items[1]) && is_temp_atom(items[1]))) {
+      anl_eval_value **slot = NULL;
+      if (resolve_place(ev, frame, items[1], &slot)) {
+        if (*slot == NULL) return val_unit(ev);
+      } else if (ev->failed) {
+        return NULL;
+      }
+    }
     anl_eval_value *dropped = eval_operand(ev, frame, items[1]);
     if (dropped == NULL) return NULL;
     eval_drop_value_tree(ev, dropped);

@@ -412,6 +412,16 @@ conventional commit subjects.
   dual-backend/ASan/LSan parity, deterministic IR, reverse-drop IR assertion
   and no-closure IR/`.anh` byte stability.
 
+### Fixed
+
+- Interpreter `(drop place)` now treats an already-moved/uninitialized place slot
+  as a no-op instead of failing with `E_INIT_READ`. This restores the
+  `deref-noncopy-test` `region_ref_move` case after S3b-e began clearing source
+  slots on `(move ...)` for partial-move/drop parity with the LLVM backend:
+  moving a non-Copy aggregate out through `(deref ref)` still clears the
+  borrowed storage so later drops do not double-drop, while the enclosing
+  scope's drop of the moved-from local remains valid and matches native output.
+
 ### Changed
 
 - Standard-library evidence CI timeout and stale commit cells
