@@ -7,13 +7,17 @@ typedef chains, struct/union/enum declarations with computed x86-64 SysV
 layout checks, multi-level pointers with per-level const preservation,
 fixed-size array fields/typedefs and array-parameter decay (including nested
 arrays), function-pointer/callback typedefs, direct callback parameters,
-callback struct fields and real C callback link/run coverage, aggregate/typedef
-headers compiled by clang and consumed through
+callback struct fields and real C callback link/run coverage, file-scope C
+global variable declarations (mutable/immutable scalars, pointers, enums,
+structs and unions, typedef-const and pointer-const mutability, multiple
+declarators, tentative declarations and opaque-pointer globals), aggregate/
+typedef/global headers compiled by clang and consumed through
 `ffi-check`/`ffi-run`/`ffi-emit-llvm` (dynamic and static archive links,
 interpreter/native parity), tampered `.anlbind` contract/ABI/layout/symbol/
-enum/field/callback-signature rejections, and explicit rejections for
+enum/field/callback/global-metadata rejections, and explicit rejections for
 unsupported aggregate, callback boundary, flexible/zero/unspecified arrays,
-pointer-to-array, variadic, bitfield, global and malformed declarations."""
+pointer-to-array, variadic, bitfield, static/initialized/array/void/opaque/
+function-pointer/duplicate/uppercase globals and malformed declarations."""
 import os
 import re
 import shutil
@@ -327,6 +331,93 @@ const struct handler *handler_default(void) {
 int32_t handler_invoke(const struct handler *h, int32_t x) {
   return h ? h->tag + h->run(x) + h->count : -1;
 }
+'''
+
+
+GLOBALS_HEADER = '''#include <stdint.h>
+
+typedef const int32_t c_gint;
+typedef int32_t *g_intptr;
+
+typedef struct gpoint {
+  int32_t x;
+  int32_t y;
+} gpoint;
+
+typedef union guint {
+  int32_t a;
+  int32_t b;
+} guint;
+
+typedef enum gcolor {
+  gcolor_red = 0,
+  gcolor_blue = 2,
+} gcolor;
+
+struct gopaque;
+
+extern int32_t g_counter;
+extern const int32_t g_limit;
+extern int32_t const g_limit_after;
+extern c_gint g_typedef_const;
+extern int32_t g_extern_decl;
+int32_t g_tentative;
+extern int32_t g_a, g_b;
+extern const int32_t g_ro_a, *g_ro_b;
+extern const char *g_name;
+extern int32_t *g_slot;
+extern g_intptr g_slot_alias;
+extern int32_t *const g_pinned;
+extern const int32_t *g_readonly_ptr;
+extern gpoint g_origin;
+extern const gpoint g_const_point;
+extern guint g_union;
+extern gcolor g_color;
+extern const gcolor g_const_color;
+extern struct gopaque *g_handle;
+
+int32_t globals_slot_value(void);
+int32_t *globals_alt_slot(void);
+int32_t globals_name_len(void);
+const char *globals_name_default(void);
+int32_t globals_origin_sum(void);
+int32_t globals_color_value(void);
+'''
+
+GLOBALS_LIB_C = '''#include "globals.h"
+#include <string.h>
+
+int32_t g_other = 99;
+int32_t globals_other = 21;
+int32_t g_counter = 11;
+int32_t g_extern_decl = 5;
+int32_t g_tentative = 6;
+const int32_t g_limit = 42;
+const int32_t g_limit_after = 43;
+const int32_t g_typedef_const = 44;
+int32_t g_a = 1;
+int32_t g_b = 2;
+const int32_t g_ro_a = 12;
+const int32_t g_ro_b_val = 13;
+const int32_t *g_ro_b = &g_ro_b_val;
+const char *g_name = "initial";
+int32_t *g_slot = &g_other;
+g_intptr g_slot_alias = &g_other;
+int32_t *const g_pinned = &g_other;
+const int32_t *g_readonly_ptr = &g_limit;
+gpoint g_origin = {3, 4};
+const gpoint g_const_point = {8, 9};
+guint g_union = { .a = 17 };
+gcolor g_color = gcolor_blue;
+const gcolor g_const_color = gcolor_red;
+struct gopaque *g_handle = 0;
+
+int32_t globals_slot_value(void) { return *g_slot; }
+int32_t *globals_alt_slot(void) { return &globals_other; }
+int32_t globals_name_len(void) { return (int32_t)strlen(g_name); }
+const char *globals_name_default(void) { return "changed-name"; }
+int32_t globals_origin_sum(void) { return g_origin.x + g_origin.y; }
+int32_t globals_color_value(void) { return (int32_t)g_color; }
 '''
 
 
@@ -1760,6 +1851,431 @@ def expect_arrays_and_pointers():
                "FORMAT", "pointer type takes one argument")
 
 
+def global_block(name, symbol, type_text, mutable):
+    return (f'    (global {name}\n'
+            f'      (symbol "{symbol}")\n'
+            f'      (type {type_text})\n'
+            f'      (mutable {mutable}))')
+
+
+def expect_global_block(text, name, type_text, mutable, symbol=None):
+    block = global_block(name, symbol or name, type_text, mutable)
+    if block not in text:
+        fail(f"bindgen global output missing {block!r}", extra=text)
+
+
+def expect_globals():
+    global CHECK_COUNT, NEG_COUNT
+    header = TMP / "globals.h"
+    header.write_text(GLOBALS_HEADER)
+    src = TMP / "globals.c"
+    src.write_text(GLOBALS_LIB_C)
+    lib = TMP / "libglobals.so"
+    cc = run([CLANG, "-shared", "-fPIC", "-std=c23", "-I", TMP, src,
+              "-o", lib])
+    if cc.returncode != 0:
+        fail("compile globals test C library", cc)
+    obj = TMP / "globals.o"
+    cc_obj = run([CLANG, "-c", "-O2", "-fPIC", "-std=c23", "-I", TMP, src,
+                  "-o", obj])
+    if cc_obj.returncode != 0:
+        fail("compile static globals test C object", cc_obj)
+    static_lib = TMP / "libglobals.a"
+    ar = run([AR, "rcs", static_lib, obj])
+    if ar.returncode != 0:
+        fail("archive static globals test C library", ar)
+
+    binding = TMP / "globals.anlbind"
+    p = bindgen(header, binding, link_name="globals",
+                runtime_name=str(lib), binding_id="example.globals")
+    if p.returncode != 0:
+        fail("bindgen globals positive", p)
+    text = binding.read_text()
+
+    type_names = re.findall(
+        r"^    \(type (?:struct|union|enum|opaque) ([a-z0-9_]+)", text, re.M)
+    if type_names != ["gcolor", "gopaque", "gpoint", "guint"]:
+        fail(f"unexpected globals type set/order: {type_names!r}", extra=text)
+    fn_names = re.findall(r"^    \(fn ([a-z0-9_]+)\n", text, re.M)
+    expected_fns = ["globals_alt_slot", "globals_color_value",
+                    "globals_name_default", "globals_name_len",
+                    "globals_origin_sum", "globals_slot_value"]
+    if fn_names != expected_fns:
+        fail(f"unexpected globals function set/order: {fn_names!r}",
+             extra=text)
+    global_names = re.findall(r"^    \(global ([a-z0-9_]+)\n", text, re.M)
+    expected_globals = sorted([
+        "g_a", "g_b", "g_color", "g_const_color", "g_const_point",
+        "g_counter", "g_extern_decl", "g_handle", "g_limit",
+        "g_limit_after", "g_name", "g_origin", "g_pinned", "g_readonly_ptr",
+        "g_ro_a", "g_ro_b", "g_slot", "g_slot_alias", "g_tentative",
+        "g_typedef_const", "g_union",
+    ])
+    if global_names != expected_globals:
+        fail(f"unexpected globals set/order: {global_names!r}", extra=text)
+    if text.index("  (functions\n") > text.index("  (globals\n"):
+        fail("bindgen globals section is emitted before functions", extra=text)
+    if "(type opaque gopaque)" not in text:
+        fail("bindgen globals header missing opaque pointer target type",
+             extra=text)
+
+    expected_blocks = [
+        ("g_a", "c-int32", "true"),
+        ("g_b", "c-int32", "true"),
+        ("g_color", "gcolor", "true"),
+        ("g_const_color", "gcolor", "false"),
+        ("g_const_point", "gpoint", "false"),
+        ("g_counter", "c-int32", "true"),
+        ("g_extern_decl", "c-int32", "true"),
+        ("g_handle", "(ptr gopaque)", "true"),
+        ("g_limit", "c-int32", "false"),
+        ("g_limit_after", "c-int32", "false"),
+        ("g_name", "(ptr-const c-char)", "true"),
+        ("g_origin", "gpoint", "true"),
+        ("g_pinned", "(ptr c-int32)", "false"),
+        ("g_readonly_ptr", "(ptr-const c-int32)", "true"),
+        ("g_ro_a", "c-int32", "false"),
+        ("g_ro_b", "(ptr-const c-int32)", "true"),
+        ("g_slot", "(ptr c-int32)", "true"),
+        ("g_slot_alias", "(ptr c-int32)", "true"),
+        ("g_tentative", "c-int32", "true"),
+        ("g_typedef_const", "c-int32", "false"),
+        ("g_union", "guint", "true"),
+    ]
+    for name, type_text, mutable in expected_blocks:
+        expect_global_block(text, name, type_text, mutable)
+
+    # The old negative `extern int g;` is now a globals-only positive binding.
+    single = TMP / "single_global.h"
+    single.write_text("extern int g;\n")
+    ps = bindgen(single, None, link_name="single", runtime_name="libsingle.so",
+                 binding_id="example.single")
+    if ps.returncode != 0:
+        fail("bindgen single global positive", ps)
+    single_text = ps.stdout.decode()
+    if "(functions\n  )\n  (globals\n" not in single_text:
+        fail("globals-only bindgen output missing empty functions section",
+             extra=single_text)
+    expect_global_block(single_text, "g", "c-int", "true")
+
+    # Const/typedef/pointer mutability matrix (globals-only header).
+    const_header = TMP / "globals_const.h"
+    const_header.write_text(
+        "typedef const int cint;\n"
+        "typedef int *intp;\n"
+        "typedef const int *cintp;\n"
+        "extern const int gc1;\n"
+        "extern int const gc2;\n"
+        "extern cint gc3;\n"
+        "extern int *const gc4;\n"
+        "extern const int *gc5;\n"
+        "extern intp gc6;\n"
+        "extern const intp gc7;\n"
+        "extern cintp gc8;\n"
+        "extern int **const gc9;\n"
+        "extern const int *const *gc10;\n"
+        "extern int gc11, gc12;\n"
+        "extern const int gc13, *gc14;\n")
+    const_binding = TMP / "globals_const.anlbind"
+    pc = bindgen(const_header, const_binding, link_name="gc",
+                 runtime_name="libgc.so", binding_id="example.gc")
+    if pc.returncode != 0:
+        fail("bindgen const globals matrix", pc)
+    const_text = const_binding.read_text()
+    const_expected = [
+        ("gc1", "c-int", "false"),
+        ("gc2", "c-int", "false"),
+        ("gc3", "c-int", "false"),
+        ("gc4", "(ptr c-int)", "false"),
+        ("gc5", "(ptr-const c-int)", "true"),
+        ("gc6", "(ptr c-int)", "true"),
+        ("gc7", "(ptr c-int)", "false"),
+        ("gc8", "(ptr-const c-int)", "true"),
+        ("gc9", "(ptr (ptr c-int))", "false"),
+        ("gc10", "(ptr-const (ptr-const c-int))", "true"),
+        ("gc11", "c-int", "true"),
+        ("gc12", "c-int", "true"),
+        ("gc13", "c-int", "false"),
+        ("gc14", "(ptr-const c-int)", "true"),
+    ]
+    for name, type_text, mutable in const_expected:
+        expect_global_block(const_text, name, type_text, mutable)
+
+    # Declaration order must not affect generated bytes.
+    order_a = TMP / "globals_order_a.h"
+    order_a.write_text(
+        "extern int g_first, g_second;\n"
+        "extern const int g_fixed;\n"
+        "extern int *g_ptr;\n")
+    order_b = TMP / "globals_order_b.h"
+    order_b.write_text(
+        "extern int *g_ptr;\n"
+        "extern const int g_fixed;\n"
+        "extern int g_first, g_second;\n")
+    pa = bindgen(order_a, None, link_name="go", runtime_name="libgo.so",
+                 binding_id="example.go")
+    pb = bindgen(order_b, None, link_name="go", runtime_name="libgo.so",
+                 binding_id="example.go")
+    if pa.returncode != 0 or pb.returncode != 0:
+        fail("bindgen globals reorder positives", pa, pb)
+    if pa.stdout != pb.stdout:
+        fail("bindgen global output is not deterministic under declaration "
+             "reordering", extra=pb.stdout.decode())
+
+    app = TMP / "globals_app.anl"
+    app.write_text('''(anl 1 (module globals.app)
+  (fn main (params) (ret i32) (effects io alloc abort task)
+    (let c0 (unsafe (extern.global.get example.globals g_counter)))
+    (println c0)
+    (unsafe (extern.global.set example.globals g_counter (const i32 15)))
+    (let c1 (unsafe (extern.global.get example.globals g_counter)))
+    (println c1)
+    (let e0 (unsafe (extern.global.get example.globals g_extern_decl)))
+    (println e0)
+    (unsafe (extern.global.set example.globals g_extern_decl (const i32 8)))
+    (let e1 (unsafe (extern.global.get example.globals g_extern_decl)))
+    (println e1)
+    (let t0 (unsafe (extern.global.get example.globals g_tentative)))
+    (println t0)
+    (unsafe (extern.global.set example.globals g_tentative (const i32 7)))
+    (let t1 (unsafe (extern.global.get example.globals g_tentative)))
+    (println t1)
+    (let l0 (unsafe (extern.global.get example.globals g_limit)))
+    (println l0)
+    (let l1 (unsafe (extern.global.get example.globals g_limit_after)))
+    (println l1)
+    (let l2 (unsafe (extern.global.get example.globals g_typedef_const)))
+    (println l2)
+    (let l3 (unsafe (extern.global.get example.globals g_ro_a)))
+    (println l3)
+    (let a0 (unsafe (extern.global.get example.globals g_a)))
+    (println a0)
+    (let b0 (unsafe (extern.global.get example.globals g_b)))
+    (println b0)
+    (unsafe (extern.global.set example.globals g_a (const i32 101)))
+    (unsafe (extern.global.set example.globals g_b (const i32 202)))
+    (let a1 (unsafe (extern.global.get example.globals g_a)))
+    (println a1)
+    (let b1 (unsafe (extern.global.get example.globals g_b)))
+    (println b1)
+    (let rop (unsafe (extern.global.get example.globals g_ro_b)))
+    (println (unsafe (ptr.is_null rop)))
+    (println (unsafe (call.extern example.globals globals_name_len)))
+    (let np (unsafe (call.extern example.globals globals_name_default)))
+    (unsafe (extern.global.set example.globals g_name np))
+    (println (unsafe (call.extern example.globals globals_name_len)))
+    (let nptr (unsafe (extern.global.get example.globals g_name)))
+    (println (unsafe (ptr.is_null nptr)))
+    (println (unsafe (call.extern example.globals globals_slot_value)))
+    (let ap (unsafe (call.extern example.globals globals_alt_slot)))
+    (unsafe (extern.global.set example.globals g_slot ap))
+    (println (unsafe (call.extern example.globals globals_slot_value)))
+    (let sp (unsafe (extern.global.get example.globals g_slot)))
+    (println (unsafe (ptr.is_null sp)))
+    (let sap (unsafe (extern.global.get example.globals g_slot_alias)))
+    (println (unsafe (ptr.is_null sap)))
+    (let pp (unsafe (extern.global.get example.globals g_pinned)))
+    (println (unsafe (ptr.is_null pp)))
+    (let rp (unsafe (extern.global.get example.globals g_readonly_ptr)))
+    (println (unsafe (ptr.is_null rp)))
+    (let hp (unsafe (extern.global.get example.globals g_handle)))
+    (println (unsafe (ptr.is_null hp)))
+    (let ox (unsafe (extern.global.get example.globals g_origin)))
+    (println (ffi.get ox x))
+    (let oy (unsafe (extern.global.get example.globals g_origin)))
+    (println (ffi.get oy y))
+    (println (unsafe (call.extern example.globals globals_origin_sum)))
+    (unsafe (extern.global.set example.globals g_origin
+      (ffi.make example.globals gpoint
+        (field x (const i32 10)) (field y (const i32 20)))))
+    (let ox2 (unsafe (extern.global.get example.globals g_origin)))
+    (println (ffi.get ox2 x))
+    (let oy2 (unsafe (extern.global.get example.globals g_origin)))
+    (println (ffi.get oy2 y))
+    (println (unsafe (call.extern example.globals globals_origin_sum)))
+    (let cx (unsafe (extern.global.get example.globals g_const_point)))
+    (println (ffi.get cx x))
+    (let cy (unsafe (extern.global.get example.globals g_const_point)))
+    (println (ffi.get cy y))
+    (let u0 (unsafe (extern.global.get example.globals g_union)))
+    (println (ffi.get u0 a))
+    (unsafe (extern.global.set example.globals g_union
+      (ffi.make example.globals guint (field a (const i32 23)))))
+    (let u1 (unsafe (extern.global.get example.globals g_union)))
+    (println (ffi.get u1 b))
+    (println (unsafe (call.extern example.globals globals_color_value)))
+    (let gcol (unsafe (extern.global.get example.globals g_color)))
+    (println gcol)
+    (unsafe (extern.global.set example.globals g_color (const i32 0)))
+    (let gcol2 (unsafe (extern.global.get example.globals g_color)))
+    (println gcol2)
+    (println (unsafe (call.extern example.globals globals_color_value)))
+    (let fc (unsafe (extern.global.get example.globals g_const_color)))
+    (println fc)
+    (return (const i32 0))))
+''')
+    lines = [
+        "11", "15", "5", "8", "6", "7", "42", "43", "44", "12",
+        "1", "2", "101", "202", "false",
+        "7", "12", "false",
+        "99", "21", "false", "false", "false", "false", "true",
+        "3", "4", "7", "10", "20", "30", "8", "9",
+        "17", "23",
+        "2", "2", "0", "0", "0",
+    ]
+    expected = ("\n".join(lines) + "\n").encode()
+
+    chk = run([ANLANG, "ffi-check", ABI, binding, app])
+    if chk.returncode != 0 or b"ffi check ok:" not in chk.stdout:
+        fail("ffi-check generated globals binding", chk)
+    CHECK_COUNT += 1
+
+    ir = run([ANLANG, "ffi-run", ABI, binding, app])
+    if ir.returncode != 0 or ir.stderr or ir.stdout != expected + b"0\n":
+        fail("ffi-run generated globals binding mismatch",
+             extra=f"stdout={ir.stdout!r} expected={expected + b'0' + bytes([10])!r}",
+             proc=ir)
+    ll = TMP / "globals_app.ll"
+    em = run([ANLANG, "ffi-emit-llvm", ABI, binding, app, ll])
+    if em.returncode != 0 or em.stderr or not ll.exists():
+        fail("ffi-emit-llvm generated globals binding", em)
+    exe = TMP / "globals_app.bin"
+    cc = run([CLANG, "-O2", ll, "-o", exe, f"-L{TMP}", "-lglobals",
+              f"-Wl,-rpath,{TMP}", "-lm", "-ldl"])
+    if cc.returncode != 0 or cc.stderr:
+        fail("clang link generated globals binding IR", cc)
+    rn = subprocess.run([str(exe)], cwd=str(ROOT), env=clean_env(),
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        timeout=60)
+    if rn.returncode != 0 or rn.stderr or rn.stdout != expected:
+        fail("native generated globals binding mismatch",
+             extra=f"stdout={rn.stdout!r} expected={expected!r}")
+    static_exe = TMP / "globals_app_static.bin"
+    cc_s = run([CLANG, "-O2", ll, static_lib, "-o", static_exe,
+                "-lm", "-ldl"])
+    if cc_s.returncode != 0 or cc_s.stderr:
+        fail("clang static link generated globals binding IR", cc_s)
+    rns = subprocess.run([str(static_exe)], cwd=str(ROOT), env=clean_env(),
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         timeout=60)
+    if rns.returncode != 0 or rns.stderr or rns.stdout != expected:
+        fail("native static generated globals binding mismatch",
+             extra=f"stdout={rns.stdout!r} expected={expected!r}")
+    readelf = shutil.which("readelf")
+    if readelf is not None:
+        de = run([readelf, "-d", static_exe])
+        if de.returncode != 0 or b"libglobals" in de.stdout:
+            fail("static globals binary has dynamic libglobals dependency",
+                 de, extra=de.stdout.decode("utf-8", "replace"))
+
+    # Immutable const globals reject extern.global.set at check time.
+    for name in ("g_limit", "g_limit_after", "g_typedef_const", "g_ro_a",
+                 "g_const_point", "g_pinned", "g_const_color"):
+        imm = TMP / f"globals_imm_{name}.anl"
+        imm.write_text(f'''(anl 1 (module globals.imm)
+  (fn main (params) (ret i32) (effects io alloc abort task)
+    (unsafe (extern.global.set example.globals {name} (const i32 1)))
+    (return (const i32 0))))
+''')
+        ffi_reject(f"generated immutable global write {name}",
+                   [ANLANG, "ffi-check", ABI, binding, imm],
+                   "E_TYPE_INVALID",
+                   "cannot write an immutable FFI global")
+    CHECK_COUNT += 1
+
+    original = binding.read_text()
+
+    def tamper(name, text_value):
+        if text_value == original:
+            fail(f"global tamper {name}: substitution did not change binding")
+        path = TMP / f"tamper_global_{name}.anlbind"
+        path.write_text(text_value)
+        return path
+
+    g_limit_block = global_block("g_limit", "g_limit", "c-int32", "false")
+    g_counter_block = global_block("g_counter", "g_counter", "c-int32", "true")
+    g_origin_block = global_block("g_origin", "g_origin", "gpoint", "true")
+
+    dup = tamper("duplicate", original.replace(
+        g_limit_block,
+        global_block("g_counter", "g_counter", "c-int32", "true") + "\n" +
+        g_limit_block, 1))
+    ffi_reject("global duplicate metadata tamper",
+               [ANLANG, "ffi-check", ABI, dup, app],
+               "E_FFI_ABI", "duplicate global name or symbol")
+
+    collide = tamper("function_collision", original.replace(
+        g_limit_block,
+        global_block("globals_origin_sum", "globals_origin_sum", "c-int32",
+                     "true") + "\n" + g_limit_block, 1))
+    ffi_reject("global function collision tamper",
+               [ANLANG, "ffi-check", ABI, collide, app],
+               "E_FFI_ABI", "function symbol collides with global symbol")
+
+    bad_mut = tamper("mutable_invalid", original.replace(
+        g_counter_block,
+        global_block("g_counter", "g_counter", "c-int32", "maybe"), 1))
+    ffi_reject("global mutable metadata tamper",
+               [ANLANG, "ffi-check", ABI, bad_mut, app],
+               "E_FFI_ABI", "global binding is missing or has an invalid type")
+
+    void_t = tamper("type_void", original.replace(
+        g_counter_block,
+        global_block("g_counter", "g_counter", "c-void", "true"), 1))
+    ffi_reject("global void type tamper",
+               [ANLANG, "ffi-check", ABI, void_t, app],
+               "E_FFI_ABI", "global binding is missing or has an invalid type")
+
+    array_t = tamper("type_array", original.replace(
+        g_counter_block,
+        global_block("g_counter", "g_counter", "(array c-int32 4)", "true"), 1))
+    ffi_reject("global array type tamper",
+               [ANLANG, "ffi-check", ABI, array_t, app],
+               "E_FFI_ABI", "global binding is missing or has an invalid type")
+
+    fnptr_t = tamper("type_fnptr", original.replace(
+        g_counter_block,
+        global_block("g_counter", "g_counter",
+                     "(fnptr (params c-int32) (ret c-int32))", "true"), 1))
+    ffi_reject("global function pointer type tamper",
+               [ANLANG, "ffi-check", ABI, fnptr_t, app],
+               "E_FFI_ABI", "global binding is missing or has an invalid type")
+
+    opaque_t = tamper("type_opaque", original.replace(
+        g_origin_block,
+        global_block("g_origin", "g_origin", "gopaque", "true"), 1))
+    ffi_reject("global opaque type tamper",
+               [ANLANG, "ffi-check", ABI, opaque_t, app],
+               "E_FFI_ABI", "global binding is missing or has an invalid type")
+
+    unknown_t = tamper("type_unknown", original.replace(
+        g_origin_block,
+        global_block("g_origin", "g_origin", "missing_type", "true"), 1))
+    ffi_reject("global unknown type tamper",
+               [ANLANG, "ffi-check", ABI, unknown_t, app],
+               "E_FFI_ABI", "unknown FFI type name")
+
+    no_sym = tamper("missing_symbol_field", original.replace(
+        '      (symbol "g_counter")\n', '', 1))
+    ffi_reject("global missing symbol metadata tamper",
+               [ANLANG, "ffi-check", ABI, no_sym, app],
+               "E_FFI_ABI", "global binding is missing or has an invalid type")
+
+    sym = tamper("symbol", original.replace(
+        g_counter_block,
+        global_block("g_counter", "g_missing_counter", "c-int32", "true"), 1))
+    ffi_reject("global missing symbol runtime tamper",
+               [ANLANG, "ffi-run", ABI, sym, app],
+               "E_FFI_ABI", "FFI symbol not found")
+
+    type_mismatch = tamper("type_mismatch", original.replace(
+        g_counter_block,
+        global_block("g_counter", "g_counter", "c-double", "true"), 1))
+    ffi_reject("global type mismatch tamper",
+               [ANLANG, "ffi-check", ABI, type_mismatch, app],
+               "E_TYPE_MISMATCH", "operand type does not match")
+
+
 def expect_rejections():
     global NEG_COUNT
     cases = [
@@ -1932,14 +2448,69 @@ def expect_rejections():
          "E_UNSUPPORTED", "variadic"),
         ("array_param_static", "int sum_arr(int a[static 4]);",
          "E_UNSUPPORTED", "array"),
-        ("global_var", "extern int g;",
-         "E_UNSUPPORTED", "global variable"),
         ("function_definition", "int add(int a, int b) { return a + b; }",
          "E_UNSUPPORTED", "function definitions"),
         ("long_double", "long double f(long double x);",
          "E_UNSUPPORTED", "long double"),
         ("static_inline", "static inline int f(int x);",
          "E_UNSUPPORTED", "static/inline"),
+        ("static_global", "static int hidden_g;",
+         "E_UNSUPPORTED", "static/inline"),
+        ("initialized_global", "int g = 1;",
+         "E_UNSUPPORTED", "initialized global variable"),
+        ("initialized_extern_global", "extern int g = 1;",
+         "E_UNSUPPORTED", "initialized global variable"),
+        ("initialized_global_brace", "int g = { 1 };",
+         "E_UNSUPPORTED", "initialized global variable"),
+        ("array_global", "extern int arr[4];",
+         "E_UNSUPPORTED", "array global variables"),
+        ("array_typedef_global",
+         "typedef int arr4[4]; extern arr4 arr;",
+         "E_UNSUPPORTED", "array global variables"),
+        ("unspecified_array_global", "extern int data[];",
+         "E_UNSUPPORTED", "unspecified-length array types"),
+        ("void_global", "extern void g;",
+         "E_TYPE_INVALID", "void is only allowed"),
+        ("opaque_global",
+         "struct hidden; extern struct hidden g;",
+         "E_UNSUPPORTED", "incomplete struct"),
+        ("opaque_enum_global",
+         "enum hidden_state; extern enum hidden_state g;",
+         "E_UNSUPPORTED", "incomplete enum"),
+        ("function_pointer_global", "extern int (*cb)(int);",
+         "E_UNSUPPORTED", "function pointer global variables"),
+        ("typedef_function_pointer_global",
+         "typedef int (*cb)(int); extern cb cb_global;",
+         "E_UNSUPPORTED", "function pointer global variables"),
+        ("duplicate_global",
+         "extern int g; extern int g;",
+         "E_FFI_ABI", "duplicate global declaration"),
+        ("duplicate_global_multiple_declarator",
+         "extern int g, g;",
+         "E_FFI_ABI", "duplicate global declaration"),
+        ("global_then_function_collision",
+         "extern int clash; int clash(void);",
+         "E_FFI_ABI", "function symbol collides with global symbol"),
+        ("function_then_global_collision",
+         "int clash(void); extern int clash;",
+         "E_FFI_ABI", "global symbol collides with function symbol"),
+        ("uppercase_global", "extern int GlobalValue;",
+         "E_FFI_ABI", "lowercase identifier"),
+        ("global_missing_name", "extern int ;",
+         "FORMAT", "expected global variable name"),
+        ("global_trailing_comma", "extern int a, ;",
+         "FORMAT", "expected global variable declarator after ','"),
+        ("global_missing_semicolon", "extern int g",
+         "FORMAT", "expected ';' after global variable declaration"),
+        ("global_trailing_junk", "extern int g int",
+         "FORMAT", "expected ',' or ';' after global variable declaration"),
+        ("global_mixed_function",
+         "extern int a, f(void);",
+         "E_UNSUPPORTED", "mixing function and variable declarators"),
+        ("global_volatile", "extern volatile int g;",
+         "E_UNSUPPORTED", "volatile"),
+        ("global_atomic", "extern _Atomic int g;",
+         "E_UNSUPPORTED", "_Atomic"),
         ("volatile_type", "int f(volatile int x);",
          "E_UNSUPPORTED", "volatile"),
         ("atomic_type", "int f(_Atomic int x);",
@@ -2105,6 +2676,7 @@ try:
     cb_binding, cb_lib, cb_static = expect_callbacks()
     expect_callback_consumption(cb_binding, cb_lib, cb_static)
     expect_arrays_and_pointers()
+    expect_globals()
     expect_rejections()
 finally:
     shutil.rmtree(TMP, ignore_errors=True)

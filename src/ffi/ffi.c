@@ -1057,7 +1057,11 @@ anl_status anl_ffi_binding_parse(anl_arena *arena, anl_ffi_env *env,
       if (global->symbol == NULL || type_section == NULL || !have_mutable ||
           !ffi_parse_type(&p, env->target, &table,
                           type_section->as.list.items[1], &global->type) ||
-          global->type.size == 0) {
+          global->type.size == 0 ||
+          (global->type.kind == ANL_FFI_AGGREGATE &&
+           global->type.desc == NULL) ||
+          (global->type.kind == ANL_FFI_POINTER &&
+           global->type.sig != NULL)) {
         ffi_fail(&p, global_form, ANL_DIAG_E_FFI_ABI, "FFI",
                  "global binding is missing or has an invalid type");
         return p.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;

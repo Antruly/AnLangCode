@@ -129,6 +129,13 @@ typedef struct bg_fn {
   bg_type ret;
 } bg_fn;
 
+typedef struct bg_global {
+  const char *symbol;
+  size_t sym_len;
+  bg_type type;
+  bool mutable_value;
+} bg_global;
+
 typedef struct bg_scalar_info {
   const char *name;
   size_t size;
@@ -200,6 +207,9 @@ typedef struct bg_parser {
   bg_fn *fns;
   size_t fn_count;
   size_t fn_cap;
+  bg_global *globals;
+  size_t global_count;
+  size_t global_cap;
 } bg_parser;
 
 static void *bg_alloc(bg_parser *p, size_t count, size_t size) {
@@ -796,7 +806,8 @@ typedef enum bg_decl_ctx {
   BG_DECL_TYPEDEF = 0,
   BG_DECL_FIELD,
   BG_DECL_PARAM,
-  BG_DECL_CALLBACK_PARAM
+  BG_DECL_CALLBACK_PARAM,
+  BG_DECL_GLOBAL
 } bg_decl_ctx;
 
 typedef struct bg_array_dim {
@@ -1839,27 +1850,6 @@ static bool bg_parse_declarator(bg_parser *p, bg_type base, bg_decl_ctx ctx,
   return true;
 }
 
-static bool bg_parse_stars(bg_parser *p, bg_type base, bg_type *out) {
-  if (bg_is_punct(&p->tok, '(')) {
-    return bg_fail(
-        p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
-        "function returning a function pointer or pointer-to-array declarator "
-        "is not supported by bindgen");
-  }
-  const size_t star_start = p->tok.start;
-  bg_star_list stars;
-  if (!bg_parse_star_list(p, &stars)) {
-    return false;
-  }
-  if (bg_is_punct(&p->tok, '(')) {
-    return bg_fail(
-        p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
-        "function returning a function pointer or pointer-to-array declarator "
-        "is not supported by bindgen");
-  }
-  return bg_apply_star_list(p, base, &stars, star_start, p->tok.start, out);
-}
-
 static bool bg_validate_value_type(bg_parser *p, const bg_type *type,
                                    size_t start, size_t end) {
   if (type->kind == BG_TYPE_VOID) {
@@ -2635,6 +2625,24 @@ static bool bg_push_fn(bg_parser *p, const bg_fn *fn) {
   return true;
 }
 
+static bool bg_push_global(bg_parser *p, const bg_global *global) {
+  if (p->global_count == p->global_cap) {
+    const size_t new_cap = p->global_cap == 0u ? 8u : p->global_cap * 2u;
+    bg_global *grown =
+        (bg_global *)bg_alloc(p, new_cap, sizeof(bg_global));
+    if (grown == NULL) {
+      return false;
+    }
+    if (p->global_count > 0u) {
+      memcpy(grown, p->globals, p->global_count * sizeof(bg_global));
+    }
+    p->globals = grown;
+    p->global_cap = new_cap;
+  }
+  p->globals[p->global_count++] = *global;
+  return true;
+}
+
 static bool bg_push_typedef(bg_parser *p, const char *name, size_t name_len,
                             bg_type type) {
   if (p->typedef_count == p->typedef_cap) {
@@ -2761,6 +2769,104 @@ static bool bg_parse_typedef(bg_parser *p) {
   return true;
 }
 
+static bool bg_add_global(bg_parser *p, const bg_token *name_tok,
+                          bg_type type) {
+  if (type.kind == BG_TYPE_ARRAY) {
+    return bg_fail(p, name_tok->start, name_tok->end, ANL_DIAG_UNSUPPORTED,
+                   "array global variables are not supported by bindgen");
+  }
+  if (type.kind == BG_TYPE_FNPTR) {
+    return bg_fail(p, name_tok->start, name_tok->end, ANL_DIAG_UNSUPPORTED,
+                   "function pointer global variables are not supported by "
+                   "bindgen");
+  }
+  if (!bg_validate_value_type(p, &type, name_tok->start, name_tok->end)) {
+    return false;
+  }
+  if (!bg_check_lower_type_name(p, name_tok, "global variable")) {
+    return false;
+  }
+  char *symbol = bg_strndup(p, name_tok->text, name_tok->len);
+  if (symbol == NULL) {
+    return false;
+  }
+  for (size_t i = 0; i < p->global_count; ++i) {
+    if (p->globals[i].sym_len == name_tok->len &&
+        memcmp(p->globals[i].symbol, symbol, name_tok->len) == 0) {
+      return bg_fail(p, name_tok->start, name_tok->end, ANL_DIAG_E_FFI_ABI,
+                     "duplicate global declaration '%.*s'",
+                     (int)name_tok->len, name_tok->text);
+    }
+  }
+  for (size_t i = 0; i < p->fn_count; ++i) {
+    if (p->fns[i].sym_len == name_tok->len &&
+        memcmp(p->fns[i].symbol, symbol, name_tok->len) == 0) {
+      return bg_fail(p, name_tok->start, name_tok->end, ANL_DIAG_E_FFI_ABI,
+                     "global symbol collides with function symbol '%.*s'",
+                     (int)name_tok->len, name_tok->text);
+    }
+  }
+  bg_global global;
+  memset(&global, 0, sizeof global);
+  global.symbol = symbol;
+  global.sym_len = name_tok->len;
+  global.type = type;
+  global.mutable_value = !type.is_const;
+  return bg_push_global(p, &global);
+}
+
+static bool bg_parse_global_declaration(bg_parser *p, bg_type base,
+                                        const bg_declarator_result *first) {
+  bg_declarator_result decl = *first;
+  for (;;) {
+    if (p->failed) {
+      return false;
+    }
+    if (!decl.has_name) {
+      return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
+                     "expected global variable name");
+    }
+    const bg_token name_tok = decl.name;
+    if (bg_is_punct(&p->tok, '=')) {
+      return bg_fail(
+          p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
+          "initialized global variable declarations are not supported by "
+          "bindgen; declare external symbols without an initializer");
+    }
+    if (!bg_add_global(p, &name_tok, decl.type)) {
+      return false;
+    }
+    if (bg_is_punct(&p->tok, ',')) {
+      bg_advance(p);
+      if (p->tok.kind == BG_TOK_EOF || bg_is_punct(&p->tok, ';')) {
+        return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
+                       "expected global variable declarator after ','");
+      }
+      bg_declarator_result next;
+      if (!bg_parse_declarator(p, base, BG_DECL_GLOBAL, &next)) {
+        return false;
+      }
+      if (bg_is_punct(&p->tok, '(')) {
+        return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
+                       "mixing function and variable declarators in one "
+                       "declaration is not supported by bindgen");
+      }
+      decl = next;
+      continue;
+    }
+    if (bg_is_punct(&p->tok, ';')) {
+      bg_advance(p);
+      return true;
+    }
+    if (p->tok.kind == BG_TOK_EOF) {
+      return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
+                     "expected ';' after global variable declaration");
+    }
+    return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
+                   "expected ',' or ';' after global variable declaration");
+  }
+}
+
 static bool bg_parse_declaration(bg_parser *p) {
   while (bg_tok_is(&p->tok, "extern")) {
     bg_advance(p);
@@ -2796,10 +2902,18 @@ static bool bg_parse_declaration(bg_parser *p) {
                    bg_kind_name(base.named->kind));
   }
   const size_t type_start = p->tok.start;
-  bg_type ret;
-  if (!bg_parse_stars(p, base, &ret)) {
+  bg_declarator_result decl;
+  if (!bg_parse_declarator(p, base, BG_DECL_GLOBAL, &decl)) {
     return false;
   }
+  if (!bg_is_punct(&p->tok, '(')) {
+    return bg_parse_global_declaration(p, base, &decl);
+  }
+  if (!decl.has_name) {
+    return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
+                   "expected function name");
+  }
+  const bg_type ret = decl.type;
   if (ret.kind == BG_TYPE_FNPTR) {
     return bg_fail(
         p, type_start, p->tok.start, ANL_DIAG_UNSUPPORTED,
@@ -2814,14 +2928,11 @@ static bool bg_parse_declaration(bg_parser *p) {
       !bg_validate_value_type(p, &ret, type_start, p->tok.start)) {
     return false;
   }
-  if (p->tok.kind != BG_TOK_IDENT) {
-    return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
-                   "expected function name");
-  }
-  const size_t sym_start = p->tok.start;
-  const size_t sym_end = p->tok.end;
-  const char *sym_text = p->tok.text;
-  const size_t sym_len = p->tok.len;
+  const bg_token name_tok = decl.name;
+  const size_t sym_start = name_tok.start;
+  const size_t sym_end = name_tok.end;
+  const char *sym_text = name_tok.text;
+  const size_t sym_len = name_tok.len;
   if (!bg_is_lower_name(sym_text, sym_len)) {
     return bg_fail(
         p, sym_start, sym_end, ANL_DIAG_E_FFI_ABI,
@@ -2832,17 +2943,6 @@ static bool bg_parse_declaration(bg_parser *p) {
   char *symbol = bg_strndup(p, sym_text, sym_len);
   if (symbol == NULL) {
     return false;
-  }
-  bg_advance(p);
-  if (!bg_is_punct(&p->tok, '(')) {
-    if (bg_is_punct(&p->tok, ';') || bg_is_punct(&p->tok, ',') ||
-        bg_is_punct(&p->tok, '[')) {
-      return bg_fail(p, sym_start, sym_end, ANL_DIAG_UNSUPPORTED,
-                     "global variable declarations are not supported by "
-                     "bindgen");
-    }
-    return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
-                   "expected '(' after function name");
   }
   bg_fn fn;
   memset(&fn, 0, sizeof fn);
@@ -2873,6 +2973,14 @@ static bool bg_parse_declaration(bg_parser *p) {
         memcmp(p->fns[i].symbol, symbol, sym_len) == 0) {
       return bg_fail(p, sym_start, sym_end, ANL_DIAG_E_FFI_ABI,
                      "duplicate function declaration '%.*s'",
+                     (int)sym_len, sym_text);
+    }
+  }
+  for (size_t i = 0; i < p->global_count; ++i) {
+    if (p->globals[i].sym_len == sym_len &&
+        memcmp(p->globals[i].symbol, symbol, sym_len) == 0) {
+      return bg_fail(p, sym_start, sym_end, ANL_DIAG_E_FFI_ABI,
+                     "function symbol collides with global symbol '%.*s'",
                      (int)sym_len, sym_text);
     }
   }
@@ -3085,10 +3193,28 @@ static bool bg_emit_fn(anl_buf *out, const bg_fn *fn) {
              ")\n      (effects unknown)\n      (unwind none))\n");
 }
 
+static bool bg_emit_global(anl_buf *out, const bg_global *global) {
+  return bg_append_str(out, "    (global ") &&
+         bg_append_str(out, global->symbol) &&
+         bg_append_str(out, "\n      (symbol ") &&
+         bg_append_quoted(out, global->symbol) &&
+         bg_append_str(out, ")\n      (type ") &&
+         bg_append_type(out, &global->type) &&
+         bg_append_str(out, ")\n      (mutable ") &&
+         bg_append_str(out, global->mutable_value ? "true" : "false") &&
+         bg_append_str(out, "))\n");
+}
+
 static int bg_fn_cmp(const void *a, const void *b) {
   const bg_fn *fa = (const bg_fn *)a;
   const bg_fn *fb = (const bg_fn *)b;
   return strcmp(fa->symbol, fb->symbol);
+}
+
+static int bg_global_cmp(const void *a, const void *b) {
+  const bg_global *ga = (const bg_global *)a;
+  const bg_global *gb = (const bg_global *)b;
+  return strcmp(ga->symbol, gb->symbol);
 }
 
 static int bg_named_ptr_cmp(const void *a, const void *b) {
@@ -3168,7 +3294,28 @@ static bool bg_emit(bg_parser *p, const anl_bindgen_options *options,
       return false;
     }
   }
-  if (!bg_append_str(out, "  )\n)\n")) {
+  if (!bg_append_str(out, "  )\n")) {
+    p->oom = true;
+    return false;
+  }
+  if (p->global_count > 0u) {
+    qsort(p->globals, p->global_count, sizeof(bg_global), bg_global_cmp);
+    if (!bg_append_str(out, "  (globals\n")) {
+      p->oom = true;
+      return false;
+    }
+    for (size_t i = 0; i < p->global_count; ++i) {
+      if (!bg_emit_global(out, &p->globals[i])) {
+        p->oom = true;
+        return false;
+      }
+    }
+    if (!bg_append_str(out, "  )\n")) {
+      p->oom = true;
+      return false;
+    }
+  }
+  if (!bg_append_str(out, ")\n")) {
     p->oom = true;
     return false;
   }
@@ -3204,9 +3351,10 @@ anl_status anl_bindgen_header(anl_arena *arena, const char *source,
   if (p.failed) {
     return p.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
   }
-  if (p.fn_count == 0u) {
+  if (p.fn_count == 0u && p.global_count == 0u) {
     bg_fail(&p, 0, length, ANL_DIAG_E_FFI_ABI,
-            "header declares no functions; cannot generate a binding");
+            "header declares no functions or globals; cannot generate a "
+            "binding");
     return p.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
   }
   if (!bg_emit(&p, options, out)) {

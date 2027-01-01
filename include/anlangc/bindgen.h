@@ -28,11 +28,16 @@ typedef struct anl_bindgen_options {
  * `sysv-amd64-v1`. Fixed-size array fields and array typedefs emit
  * `(array ELEM N)` (including nested arrays), and array function parameters
  * (including callback parameters) decay to element pointers per C rules.
- * Function pointers/callbacks are inlined as `(fnptr ...)`. Variadics,
- * bitfields, anonymous nested aggregates, flexible/zero/unspecified arrays,
- * pointer-to-array types, multidimensional array parameters, array returns,
- * arrays of function pointers, globals and function definitions are rejected
- * with diagnostics.
+ * Function pointers/callbacks are inlined as `(fnptr ...)`. File-scope
+ * external data declarations (extern optional, multiple declarators, tentative
+ * definitions without initializer) emit deterministic `(globals ...)`
+ * entries with `(symbol "...")` and `mutable false` for top-level const
+ * object types (including typedef-resolved const and const pointer objects).
+ * Variadics, bitfields, anonymous nested aggregates, flexible/zero/
+ * unspecified arrays, pointer-to-array types, multidimensional array
+ * parameters, array returns, arrays of function pointers, static or
+ * initialized definitions, array or function-pointer globals, and function
+ * definitions are rejected with diagnostics.
  */
 anl_status anl_bindgen_header(anl_arena *arena, const char *source,
                               size_t length,

@@ -11,6 +11,32 @@ conventional commit subjects.
 
 ### Added
 
+- Offline C header bindgen global variable declarations (ABI-01 / issue #109;
+  `src/ffi/bindgen.c`, `src/ffi/ffi.c`, `tests/bindgen_smoke.py`): `anlangc
+  bindgen` now parses file-scope C variable declarations (`extern` optional,
+  multiple declarators, tentative declarations without initializer, typedef/
+  pointer/struct/union/enum and opaque-pointer types) and emits
+  deterministically sorted `(globals (global ID (symbol "c_symbol") (type T)
+  (mutable true|false))...)` using lowercase binding IDs. Mutability maps the
+  resolved object type's top-level `const` to `mutable false` (including
+  `const T`, `T const`, const typedefs, const struct/union/enum and
+  `T *const`), while `const T *` pointer objects remain mutable; `static`
+  internal-linkage variables and initialized definitions (including
+  `extern int g = 1;`) are rejected with stable diagnostics, and array, void,
+  by-value opaque/incomplete and function-pointer globals are rejected
+  explicitly. Duplicate global IDs/symbols and function/global symbol
+  collisions fail in both bindgen and the `.anlbind` parser, which also now
+  rejects void/opaque/array/function-pointer global binding types. `make
+  bindgen-test` covers a real clang-compiled globals library
+  (`extern.global.get`/`set` for mutable scalars, pointers, structs, unions,
+  enums, const scalars/pointers/structs/enums, multiple declarators,
+  tentative declarations and opaque pointers) through
+  `ffi-check`/`ffi-run`/`ffi-emit-llvm` with dynamic and static archive links,
+  interpreter/native parity, immutable-write rejections, global metadata
+  tamper negatives and the global rejection matrix; `docs/C_FFI.md`,
+  `docs/ANLBIND_FORMAT.md`, `docs/AI_TOOLING.md`,
+  `docs/LANGUAGE_COMPLETION.md`, `BACKLOG_AUDIT.md`, skills and
+  `CHANGELOG.md` are updated.
 - Nested inner mutable-borrow closure S3b-f slice
   (`docs/CLOSURES.md`, `make closures-borrow-mut-inner-test` /
   `tests/closures_borrow_mut_inner_smoke.py`, marker
