@@ -2284,6 +2284,8 @@ def expect_local_includes():
     incdir = TMP / "includes"
     (incdir / "sub").mkdir(parents=True)
     (incdir / "defs.h").write_text(
+        "#ifndef INC_DEFS_H\n"
+        "#define INC_DEFS_H\n"
         "#include <stdint.h>\n"
         "/* #include \"missing_in_comment.h\" */\n"
         "typedef struct inc_pair {\n"
@@ -2296,7 +2298,8 @@ def expect_local_includes():
         "} inc_mode;\n"
         "extern int32_t inc_counter;\n"
         "int32_t inc_pair_sum(inc_pair p);\n"
-        "int32_t inc_mode_value(inc_mode m);\n")
+        "int32_t inc_mode_value(inc_mode m);\n"
+        "#endif\n")
     (incdir / "sub" / "ops.h").write_text(
         '#include "../defs.h"\n'
         "int32_t inc_bump(int32_t delta);\n"
