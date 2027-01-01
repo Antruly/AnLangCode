@@ -40,6 +40,40 @@ conventional commit subjects.
   into dual-backend positives and add by-value/shared-borrow replacement
   negatives; `docs/AI_TOOLING.md`, `docs/LANGUAGE_COMPLETION.md`, Makefile,
   CI, `scripts/check_sync.py`, skills and this changelog are synced.
+- Offline C header bindgen integer constant expressions for enum member values
+  and fixed array lengths (ABI-01 / issue #109; `src/ffi/bindgen.c`,
+  `tests/bindgen_smoke.py`): `anlangc bindgen` now evaluates a bounded,
+  deterministic subset of C integer constant expressions in enum member
+  initializers and array lengths — integer literals (decimal/hex/octal with
+  `u`/`U`/`l`/`L` suffixes), character literals with escapes (zero-extended
+  byte values), parentheses, unary `+`/`-`/`~`/`!`, binary
+  `*`/`/`/`%`/`+`/`-`/`<<`/`>>`/`<`/`<=`/`>`/`>=`/`==`/`!=`/`&`/`^`/`|`/
+  `&&`/`||`, the ternary `?:`, and references to previously declared enum
+  constants (same enum earlier members and earlier enums; unknown, forward
+  and self references are stable `E_TYPE_INVALID` rejections). Evaluation
+  uses 64-bit two's-complement values with defined wrap-around for signed
+  arithmetic, the usual-arithmetic-conversion rule simplified to "unsigned
+  wins" (`u`/`U` suffix or magnitude above `INT64_MAX` makes a literal
+  unsigned), and the `.anlbind` format is unchanged because computed integer
+  values are stored as before; enum values are still range-checked against
+  the underlying type and array lengths must still be positive. Runtime UB is
+  rejected with stable diagnostics: division/modulo by zero, `INT64_MIN / -1`,
+  shift counts outside `[0, 63]` and left shifts of negative values report
+  `E_TYPE_INVALID`; `sizeof`, casts, assignment/comma forms, floating-point
+  and string literals report `E_UNSUPPORTED`; nesting beyond 64 levels
+  reports `FORMAT`; evaluation is bounded and deterministic. The main header
+  lexer is untouched, so `.anlbind` output for previously accepted headers is
+  byte-identical. `tests/bindgen_smoke.py` converts the
+  `enum_expression_value` negative into positive coverage (operator/
+  precedence/char-literal/cross-enum/ternary values and expression array
+  lengths with layout checks) and adds rejections for division/modulo by
+  zero, out-of-range and negative shift counts, negative left shifts, unknown/
+  forward/self enum references, `sizeof`, keyword and typedef casts,
+  assignment and comma forms, float/exponent/string/multi-character literals,
+  over-deep nesting, missing operands, double operators and invalid literals
+  for both enum values and array lengths (`BINDGEN_OK`); `docs/C_FFI.md` §2.1,
+  `docs/ANLBIND_FORMAT.md` §3, `docs/AI_TOOLING.md`, `docs/LANGUAGE_COMPLETION.md`,
+  `.claude/skills`, `CHANGELOG.md` and `BACKLOG_AUDIT.md` are synced.
 - Offline C header bindgen local quoted `#include` resolution (ABI-01 / issue
   #109; `src/ffi/bindgen.c`, `include/anlangc/bindgen.h`, `src/main.c`,
   `tests/bindgen_smoke.py`): `anlangc bindgen` now resolves quoted local

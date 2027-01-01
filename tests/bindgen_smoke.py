@@ -17,7 +17,13 @@ diagnostics, included-file locations), aggregate/typedef/global headers
 compiled by clang and consumed through
 `ffi-check`/`ffi-run`/`ffi-emit-llvm` (dynamic and static archive links,
 interpreter/native parity), tampered `.anlbind` contract/ABI/layout/symbol/
-enum/field/callback/global-metadata rejections, and explicit rejections for
+enum/field/callback/global-metadata rejections, bounded integer constant
+expressions for enum member values and fixed array lengths (literals,
+character literals, parentheses, unary/binary/ternary operators and
+previously declared enum constants with stable rejections for division by
+zero, out-of-range shifts, unknown/forward/self references, sizeof/casts,
+assignment/comma/float/string forms and over-deep nesting), and explicit
+rejections for
 unsupported aggregate, callback boundary, flexible/zero/unspecified arrays,
 pointer-to-array, variadic, bitfield, static/initialized/array/void/opaque/
 function-pointer/duplicate/uppercase globals and malformed declarations."""
@@ -2649,6 +2655,93 @@ def expect_local_includes():
     NEG_COUNT += 1
 
 
+def expect_constant_expressions():
+    global CHECK_COUNT
+    header = TMP / "cexpr.h"
+    header.write_text('''#include <stdint.h>
+
+enum base { base_low = 1 << 2, base_mid = base_low * 3, base_high };
+enum charvals { c_a = 'A', c_nl = '\\n', c_hex = '\\x41', c_oct = '\\101' };
+enum ops { o_and = 12 & 10, o_or = 12 | 10, o_xor = 12 ^ 10,
+           o_not = ~0, o_neg = -(6 / 4), o_mod = 10 % 3 };
+enum shifts { s_left = 1 << 10, s_right = -8 >> 1,
+              s_signed = -16 / 4 };
+enum cmp { c_lt = 1 < 2, c_ge = 2 >= 3, c_eq = 7 == 7, c_ne = 7 != 7,
+           c_land = 1 && 0, c_lor = 0 || 1 };
+enum ternary { t_pos = 1 ? 10 : 20, t_neg = 0 ? 10 : 2 + 3,
+               t_nested = 1 == 1 && 2 > 1 ? 7 : 8 };
+enum literals { l_dec = 42, l_hex = 0x2A, l_oct = 052, l_u = 42u,
+               l_big = 0xFFFFFF00u >> 8, l_neg = -0x10 };
+enum cross { x_ref = base_mid + base_low };
+enum wide : long { w_min = -2147483648, w_small = -8 >> 1 };
+enum uns : unsigned int { u_max = 1u << 31 };
+enum parens { p_expr = (3 + 4) * 2 };
+
+typedef int expr_arr[(1 << 2) + 1];
+struct wrapped { expr_arr values; };
+int take_arr(expr_arr values);
+struct sized { int data[base_low - 1]; char tail[c_a - 60]; };
+int take_sized(struct sized v);
+''')
+    p = bindgen(header, None, link_name="cexpr", runtime_name="libcexpr.so",
+                binding_id="example.cexpr")
+    if p.returncode != 0:
+        fail("bindgen constant expression positive", p)
+    text = p.stdout.decode()
+    expected = [
+        "(value base_low 4)",
+        "(value base_mid 12)",
+        "(value base_high 13)",
+        "(value c_a 65)",
+        "(value c_nl 10)",
+        "(value c_hex 65)",
+        "(value c_oct 65)",
+        "(value o_and 8)",
+        "(value o_or 14)",
+        "(value o_xor 6)",
+        "(value o_not -1)",
+        "(value o_neg -1)",
+        "(value o_mod 1)",
+        "(value s_left 1024)",
+        "(value s_right -4)",
+        "(value s_signed -4)",
+        "(value c_lt 1)",
+        "(value c_ge 0)",
+        "(value c_eq 1)",
+        "(value c_ne 0)",
+        "(value c_land 0)",
+        "(value c_lor 1)",
+        "(value t_pos 10)",
+        "(value t_neg 5)",
+        "(value t_nested 7)",
+        "(value l_dec 42)",
+        "(value l_hex 42)",
+        "(value l_oct 42)",
+        "(value l_u 42)",
+        "(value l_big 16777215)",
+        "(value l_neg -16)",
+        "(value x_ref 16)",
+        "(value w_min -2147483648)",
+        "(value w_small -4)",
+        "(value u_max 2147483648)",
+        "(value p_expr 14)",
+        "(array c-int 5)",
+        "(field values (array c-int 5))",
+        "(field data (array c-int 3))",
+        "(field tail (array c-char 5))",
+    ]
+    for needle in expected:
+        if needle not in text:
+            fail(f"bindgen constant expression output missing {needle!r}",
+                 extra=text)
+    if ("(layout-check (size 20) (align 4) (offset data 0) "
+            "(offset tail 12))") not in text:
+        fail("bindgen constant expression array layout mismatch", extra=text)
+    if re.search(r"\(value [a-z0-9_]+ (?!-?\d+\))", text):
+        fail("bindgen emitted non-integer enum value", extra=text)
+    CHECK_COUNT += 1
+
+
 def expect_rejections():
     global NEG_COUNT
     cases = [
@@ -2738,16 +2831,82 @@ def expect_rejections():
          "E_UNSUPPORTED", "empty enum"),
         ("enum_missing_value",
          "enum e { a = };",
-         "FORMAT", "expected integer literal"),
+         "FORMAT", "expected integer constant expression"),
         ("enum_missing_comma",
          "enum e { a b };",
          "FORMAT", "expected ',' or '}'"),
         ("enum_upper_constant",
          "enum e { RED };",
          "E_FFI_ABI", "lowercase identifier"),
-        ("enum_expression_value",
-         "enum e { a = (1 << 2) };",
-         "FORMAT", "expected integer literal"),
+        ("enum_div_by_zero",
+         "enum e { a = 1 / 0 };",
+         "E_TYPE_INVALID", "division by zero"),
+        ("enum_mod_by_zero",
+         "enum e { a = 1 % 0 };",
+         "E_TYPE_INVALID", "modulo by zero"),
+        ("enum_signed_div_overflow",
+         "enum e { a = (-9223372036854775807 - 1) / -1 };",
+         "E_TYPE_INVALID", "integer division overflow"),
+        ("enum_shift_out_of_range",
+         "enum e { a = 1 << 64 };",
+         "E_TYPE_INVALID", "shift count is out of range"),
+        ("enum_shift_negative_count",
+         "enum e { a = 1 << -1 };",
+         "E_TYPE_INVALID", "shift count is out of range"),
+        ("enum_left_shift_negative",
+         "enum e { a = (-1) << 1 };",
+         "E_TYPE_INVALID", "left shift of a negative value"),
+        ("enum_unknown_constant",
+         "enum e { a = missing + 1 };",
+         "E_TYPE_INVALID", "unknown enum constant"),
+        ("enum_forward_reference",
+         "enum e { a = b, b = 1 };",
+         "E_TYPE_INVALID", "unknown enum constant"),
+        ("enum_self_reference",
+         "enum e { a = a + 1 };",
+         "E_TYPE_INVALID", "unknown enum constant"),
+        ("enum_sizeof_expr",
+         "enum e { a = sizeof(int) };",
+         "E_UNSUPPORTED", "sizeof is not supported"),
+        ("enum_cast_keyword",
+         "enum e { a = (int)3 };",
+         "E_UNSUPPORTED", "casts are not supported"),
+        ("enum_cast_typedef",
+         "typedef int t; enum e { a = (t)3 };",
+         "E_UNSUPPORTED", "casts are not supported"),
+        ("enum_assignment_expr",
+         "enum e { a = 1 }; enum f { b = a = 2 };",
+         "FORMAT", "expected ',' or '}'"),
+        ("enum_comma_expr",
+         "enum e { a = (1, 2) };",
+         "FORMAT", "expected ')' in constant expression"),
+        ("enum_float_expr",
+         "enum e { a = 1.5 };",
+         "E_UNSUPPORTED", "floating-point literals are not supported"),
+        ("enum_float_exponent_expr",
+         "enum e { a = 1e5 };",
+         "E_UNSUPPORTED", "floating-point literals are not supported"),
+        ("enum_string_expr",
+         "enum e { a = \"x\" };",
+         "E_UNSUPPORTED", "string literals are not supported"),
+        ("enum_multichar_literal",
+         "enum e { a = 'ab' };",
+         "E_UNSUPPORTED", "multi-character character literal"),
+        ("enum_deep_nesting",
+         "enum e { a = " + "(" * 80 + "1" + ")" * 80 + " };",
+         "FORMAT", "nesting exceeds limit"),
+        ("enum_missing_ternary_colon",
+         "enum e { a = 1 ? 2 };",
+         "FORMAT", "expected ':' in conditional constant expression"),
+        ("enum_expr_missing_operand",
+         "enum e { a = 1 + };",
+         "FORMAT", "expected integer constant expression"),
+        ("enum_expr_double_operator",
+         "enum e { a = 1 + * 2 };",
+         "FORMAT", "expected integer constant expression"),
+        ("enum_expr_invalid_literal",
+         "enum e { a = 1abc };",
+         "E_TYPE_INVALID", "invalid integer literal"),
         ("enum_unterminated",
          "enum e { a,",
          "FORMAT", "unterminated enum definition"),
@@ -2904,10 +3063,22 @@ def expect_rejections():
          "E_UNSUPPORTED", "positive integer constant"),
         ("struct_nonliteral_array",
          "struct many { int data[N]; }; int f(struct many m);",
-         "E_UNSUPPORTED", "positive integer literal"),
-        ("struct_expression_array",
-         "struct expr { int data[1 + 2]; }; int f(struct expr e);",
-         "E_UNSUPPORTED", "single integer literal"),
+         "E_TYPE_INVALID", "unknown enum constant"),
+        ("array_expr_div_by_zero",
+         "struct expr { int data[1 / 0]; }; int f(struct expr e);",
+         "E_TYPE_INVALID", "division by zero"),
+        ("array_expr_syntax_error",
+         "struct expr { int data[1 + ]; }; int f(struct expr e);",
+         "FORMAT", "expected integer constant expression"),
+        ("array_expr_cast_length",
+         "struct expr { int data[(int)4]; }; int f(struct expr e);",
+         "E_UNSUPPORTED", "casts are not supported"),
+        ("array_expr_zero_length",
+         "struct expr { int data[2 - 2]; }; int f(struct expr e);",
+         "E_UNSUPPORTED", "zero-length array"),
+        ("array_expr_negative_length",
+         "struct expr { int data[1 - 2]; }; int f(struct expr e);",
+         "E_UNSUPPORTED", "positive integer constant"),
         ("struct_array_literal_overflow",
          "struct huge { int data[999999999999999999999999]; }; "
          "int f(struct huge h);",
@@ -3051,6 +3222,7 @@ try:
     expect_arrays_and_pointers()
     expect_globals()
     expect_local_includes()
+    expect_constant_expressions()
     expect_rejections()
 finally:
     shutil.rmtree(TMP, ignore_errors=True)

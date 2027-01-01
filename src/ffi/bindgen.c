@@ -308,14 +308,11 @@ static const bg_src_seg *bg_find_segment(bg_parser *p, size_t offset,
   return NULL;
 }
 
-static bool bg_fail(bg_parser *p, size_t start, size_t end,
-                    anl_diag_code code, const char *fmt, ...) {
+static bool bg_failv(bg_parser *p, size_t start, size_t end,
+                     anl_diag_code code, const char *fmt, va_list args) {
   if (!p->failed) {
     char body[512];
-    va_list args;
-    va_start(args, fmt);
     int written = vsnprintf(body, sizeof body, fmt, args);
-    va_end(args);
     if (written < 0) {
       written = 0;
     }
@@ -381,6 +378,15 @@ static bool bg_fail(bg_parser *p, size_t start, size_t end,
     p->failed = true;
   }
   return false;
+}
+
+static bool bg_fail(bg_parser *p, size_t start, size_t end,
+                    anl_diag_code code, const char *fmt, ...) {
+  va_list args;
+  va_start(args, fmt);
+  const bool ok = bg_failv(p, start, end, code, fmt, args);
+  va_end(args);
+  return ok;
 }
 
 static bool bg_pre_fail(bg_parser *p, bool top_level, const char *path,
@@ -1312,6 +1318,23 @@ static bool bg_parse_enum_body(bg_parser *p, bg_named *entry,
 static bool bg_parse_enum_underlying(bg_parser *p, bg_type *underlying,
                                      size_t *start, size_t *end);
 
+typedef struct bg_cval {
+  uint64_t bits; /* two's-complement 64-bit bit pattern */
+  bool unsig;    /* true: unsigned 64-bit value; false: signed 64-bit */
+} bg_cval;
+
+/* Parses and evaluates a bounded integer constant expression starting at the
+ * raw source offset `start` (used for enum member initializers and array
+ * lengths). On success the main parser token stream is re-synced just past
+ * the expression and *end_pos receives the offset of the first token after
+ * the expression. */
+static bool bg_parse_const_expr(bg_parser *p, const char *context,
+                                size_t start, bg_cval *out, size_t *end_pos);
+
+/* Returns the offset of the first non-blank, non-comment character at or
+ * after `from` (source length when only blanks remain). */
+static size_t bg_cexpr_scan_start(bg_parser *p, size_t from);
+
 static bool bg_check_lower_type_name(bg_parser *p, const bg_token *t,
                                      const char *what) {
   if (bg_is_c_keyword(t->text, t->len) ||
@@ -1721,144 +1744,88 @@ static bool bg_apply_star_list(bg_parser *p, bg_type base,
   return true;
 }
 
-static bool bg_decode_array_length(bg_parser *p, const bg_token *tok,
-                                   uint64_t *out_mag) {
-  const char *s = tok->text;
-  const size_t n = tok->len;
-  if (n == 0u) {
-    return bg_fail(p, tok->start, tok->end, ANL_DIAG_TYPE_INVALID,
-                   "invalid integer literal in array length");
-  }
-  unsigned base = 10;
-  size_t i = 0;
-  if (s[0] == '0' && n > 1u && (s[1] == 'x' || s[1] == 'X')) {
-    base = 16;
-    i = 2;
-  } else if (s[0] == '0' && n > 1u && s[1] >= '0' && s[1] <= '9') {
-    base = 8;
-    i = 1;
-  }
-  uint64_t mag = 0;
-  size_t digits = 0;
-  for (; i < n; ++i) {
-    const unsigned char c = (unsigned char)s[i];
-    unsigned d = 0;
-    if (c >= '0' && c <= '9') {
-      d = (unsigned)(c - '0');
-    } else if (base == 16u && c >= 'a' && c <= 'f') {
-      d = (unsigned)(c - 'a') + 10u;
-    } else if (base == 16u && c >= 'A' && c <= 'F') {
-      d = (unsigned)(c - 'A') + 10u;
-    } else {
-      break;
-    }
-    if (d >= base) {
-      return bg_fail(p, tok->start, tok->end, ANL_DIAG_TYPE_INVALID,
-                     "invalid integer literal in array length");
-    }
-    if (mag > (UINT64_MAX - (uint64_t)d) / (uint64_t)base) {
-      return bg_fail(p, tok->start, tok->end, ANL_DIAG_TYPE_INVALID,
-                     "array length literal is out of range");
-    }
-    mag = mag * (uint64_t)base + (uint64_t)d;
-    digits += 1u;
-  }
-  if (digits == 0u) {
-    return bg_fail(p, tok->start, tok->end, ANL_DIAG_TYPE_INVALID,
-                   "invalid integer literal in array length");
-  }
-  for (; i < n; ++i) {
-    const char c = s[i];
-    if (c == 'u' || c == 'U' || c == 'l' || c == 'L') {
-      continue;
-    }
-    return bg_fail(p, tok->start, tok->end, ANL_DIAG_UNSUPPORTED,
-                   "unsupported integer literal suffix in array length");
-  }
-  *out_mag = mag;
-  return true;
-}
-
 static bool bg_parse_array_dim(bg_parser *p, bg_decl_ctx ctx, size_t dim_index,
                                bg_array_dim *out) {
   memset(out, 0, sizeof(*out));
   out->start = p->tok.start;
-  bg_advance(p); /* consume '[' */
-  if (p->tok.kind == BG_TOK_EOF) {
-    return bg_fail(p, out->start, p->tok.end, ANL_DIAG_FORMAT,
-                   "unterminated array declarator");
-  }
-  if (bg_is_punct(&p->tok, ']')) {
-    out->unspecified = true;
-    out->end = p->tok.end;
-    bg_advance(p);
-    if (ctx == BG_DECL_FIELD) {
-      return bg_fail(p, out->start, out->end, ANL_DIAG_UNSUPPORTED,
-                     "flexible array types are not supported by bindgen");
+  /* p->pos points right after '['. Route expression heads that the main
+   * lexer cannot tokenize ('~', '!', character literals) directly to the
+   * constant-expression sub-lexer; everything else goes through the main
+   * token stream so keyword/terminator checks keep working. */
+  const size_t scan = bg_cexpr_scan_start(p, p->tok.end);
+  const bool starts_expr =
+      scan < p->len &&
+      (p->src[scan] == '+' || p->src[scan] == '-' || p->src[scan] == '~' ||
+       p->src[scan] == '!' || p->src[scan] == '(' || p->src[scan] == '\'');
+  if (!starts_expr) {
+    bg_advance(p); /* consume '['; lexes the dimension head token */
+    if (p->tok.kind == BG_TOK_EOF) {
+      return bg_fail(p, out->start, p->tok.end, ANL_DIAG_FORMAT,
+                     "unterminated array declarator");
     }
-    if (ctx != BG_DECL_PARAM && ctx != BG_DECL_CALLBACK_PARAM) {
-      return bg_fail(p, out->start, out->end, ANL_DIAG_UNSUPPORTED,
-                     "unspecified-length array types are not supported by "
-                     "bindgen");
+    if (bg_is_punct(&p->tok, ']')) {
+      out->unspecified = true;
+      out->end = p->tok.end;
+      bg_advance(p);
+      if (ctx == BG_DECL_FIELD) {
+        return bg_fail(p, out->start, out->end, ANL_DIAG_UNSUPPORTED,
+                       "flexible array types are not supported by bindgen");
+      }
+      if (ctx != BG_DECL_PARAM && ctx != BG_DECL_CALLBACK_PARAM) {
+        return bg_fail(p, out->start, out->end, ANL_DIAG_UNSUPPORTED,
+                       "unspecified-length array types are not supported by "
+                       "bindgen");
+      }
+      if (dim_index != 0u) {
+        return bg_fail(p, out->start, out->end, ANL_DIAG_UNSUPPORTED,
+                       "array types with an unspecified inner dimension are "
+                       "not supported by bindgen");
+      }
+      return true;
     }
-    if (dim_index != 0u) {
-      return bg_fail(p, out->start, out->end, ANL_DIAG_UNSUPPORTED,
-                     "array types with an unspecified inner dimension are not "
-                     "supported by bindgen");
-    }
-    return true;
-  }
-  if (bg_tok_is(&p->tok, "static")) {
-    return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
-                   "array types with 'static' are not supported by bindgen");
-  }
-  if (bg_tok_is(&p->tok, "const") || bg_tok_is(&p->tok, "restrict") ||
-      bg_tok_is(&p->tok, "volatile")) {
-    return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
-                   "array qualifier '%.*s' is not supported by bindgen",
-                   (int)p->tok.len, p->tok.text);
-  }
-  if (bg_is_punct(&p->tok, '-') || bg_is_punct(&p->tok, '+')) {
-    return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
-                   "array length must be a positive integer constant in "
-                   "bindgen");
-  }
-  if (p->tok.kind != BG_TOK_NUMBER) {
-    if (p->tok.kind == BG_TOK_IDENT) {
+    if (bg_tok_is(&p->tok, "static")) {
       return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
-                     "array length must be a positive integer literal in "
-                     "bindgen");
+                     "array types with 'static' are not supported by bindgen");
+    }
+    if (bg_tok_is(&p->tok, "const") || bg_tok_is(&p->tok, "restrict") ||
+        bg_tok_is(&p->tok, "volatile")) {
+      return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
+                     "array qualifier '%.*s' is not supported by bindgen",
+                     (int)p->tok.len, p->tok.text);
     }
     if (p->tok.kind == BG_TOK_EOF) {
       return bg_fail(p, out->start, p->tok.end, ANL_DIAG_FORMAT,
                      "unterminated array declarator");
     }
-    return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
-                   "array length must be a positive integer literal in "
-                   "bindgen");
   }
-  const bg_token num_tok = p->tok;
-  uint64_t mag = 0;
-  if (!bg_decode_array_length(p, &num_tok, &mag)) {
+  const size_t expr_start = starts_expr ? scan : p->tok.start;
+  bg_cval cval;
+  size_t expr_end = 0;
+  if (!bg_parse_const_expr(p, "array length", expr_start, &cval, &expr_end)) {
     return false;
   }
-  bg_advance(p);
   if (!bg_is_punct(&p->tok, ']')) {
     if (p->tok.kind == BG_TOK_EOF) {
       return bg_fail(p, out->start, p->tok.end, ANL_DIAG_FORMAT,
                      "unterminated array declarator");
     }
-    return bg_fail(p, num_tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
-                   "array length must be a single integer literal in bindgen");
+    return bg_fail(p, expr_start, p->tok.end, ANL_DIAG_FORMAT,
+                   "expected ']' after array length in bindgen");
   }
   out->end = p->tok.end;
   bg_advance(p); /* consume ']' */
+  const uint64_t mag = cval.bits;
+  if (!cval.unsig && (int64_t)cval.bits < 0) {
+    return bg_fail(p, expr_start, expr_end, ANL_DIAG_UNSUPPORTED,
+                   "array length must be a positive integer constant in "
+                   "bindgen");
+  }
   if (mag == 0u) {
     return bg_fail(p, out->start, out->end, ANL_DIAG_UNSUPPORTED,
                    "zero-length array types are not supported by bindgen");
   }
   if (mag > (uint64_t)SIZE_MAX) {
-    return bg_fail(p, num_tok.start, num_tok.end, ANL_DIAG_TYPE_INVALID,
+    return bg_fail(p, expr_start, expr_end, ANL_DIAG_TYPE_INVALID,
                    "array length out of range in bindgen");
   }
   out->length = (size_t)mag;
@@ -2849,20 +2816,545 @@ static bool bg_push_enum_value(bg_parser *p, bg_named *entry,
   return true;
 }
 
-static bool bg_decode_int_literal(bg_parser *p, const bg_token *tok,
-                                  uint64_t *out_mag) {
+/* ---- Bounded integer constant expressions ---------------------------- */
+
+#define BG_CEXPR_MAX_DEPTH 64u
+
+typedef enum bg_cexpr_tok_kind {
+  CE_TOK_EOF = 0,
+  CE_TOK_NUMBER,
+  CE_TOK_CHAR,
+  CE_TOK_STRING,
+  CE_TOK_IDENT,
+  CE_TOK_PUNCT
+} bg_cexpr_tok_kind;
+
+typedef struct bg_cexpr_tok {
+  bg_cexpr_tok_kind kind;
+  const char *text;
+  size_t len;
+  size_t start;
+  size_t end;
+  uint64_t char_code;
+} bg_cexpr_tok;
+
+typedef struct bg_cexpr_ctx {
+  bg_parser *p;
+  const char *context; /* "enum value" or "array length" */
+  size_t pos;
+  size_t expr_start;
+  unsigned depth;
+  bg_cexpr_tok tok;
+} bg_cexpr_ctx;
+
+typedef enum bg_cexpr_binop {
+  CE_OP_MUL,
+  CE_OP_DIV,
+  CE_OP_MOD,
+  CE_OP_ADD,
+  CE_OP_SUB,
+  CE_OP_SHL,
+  CE_OP_SHR,
+  CE_OP_LT,
+  CE_OP_LE,
+  CE_OP_GT,
+  CE_OP_GE,
+  CE_OP_EQ,
+  CE_OP_NE,
+  CE_OP_BAND,
+  CE_OP_BXOR,
+  CE_OP_BOR,
+  CE_OP_LAND,
+  CE_OP_LOR
+} bg_cexpr_binop;
+
+static bool bg_cexpr_fail(bg_cexpr_ctx *ctx, size_t start, size_t end,
+                          anl_diag_code code, const char *fmt, ...) {
+  va_list args;
+  va_start(args, fmt);
+  const bool ok = bg_failv(ctx->p, start, end, code, fmt, args);
+  va_end(args);
+  return ok;
+}
+
+static bool bg_cexpr_is_blank(char c) {
+  return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' ||
+         c == '\v';
+}
+
+static size_t bg_cexpr_scan_start(bg_parser *p, size_t from) {
+  const char *s = p->src;
+  const size_t n = p->len;
+  size_t i = from;
+  for (;;) {
+    while (i < n && bg_cexpr_is_blank(s[i])) {
+      i += 1u;
+    }
+    if (i + 1u < n && s[i] == '/' && s[i + 1u] == '/') {
+      while (i < n && s[i] != '\n') {
+        i += 1u;
+      }
+      continue;
+    }
+    if (i + 1u < n && s[i] == '/' && s[i + 1u] == '*') {
+      i += 2u;
+      bool closed = false;
+      while (i + 1u < n) {
+        if (s[i] == '*' && s[i + 1u] == '/') {
+          i += 2u;
+          closed = true;
+          break;
+        }
+        i += 1u;
+      }
+      if (!closed) {
+        return n;
+      }
+      continue;
+    }
+    return i;
+  }
+}
+
+static bool bg_cexpr_tok_is_name(const bg_cexpr_tok *t, const char *name) {
+  if (t->kind != CE_TOK_IDENT) {
+    return false;
+  }
+  const size_t n = strlen(name);
+  return t->len == n && memcmp(t->text, name, n) == 0;
+}
+
+/* Lexes one token of the constant-expression sub-language directly from the
+ * header source. Keeps the main bindgen lexer untouched so all previously
+ * accepted headers lex exactly as before. */
+static bool bg_cexpr_lex(bg_cexpr_ctx *ctx) {
+  const char *s = ctx->p->src;
+  const size_t n = ctx->p->len;
+  size_t i = ctx->pos;
+  for (;;) {
+    while (i < n && bg_cexpr_is_blank(s[i])) {
+      i += 1u;
+    }
+    if (i + 1u < n && s[i] == '/' && s[i + 1u] == '/') {
+      while (i < n && s[i] != '\n') {
+        i += 1u;
+      }
+      continue;
+    }
+    if (i + 1u < n && s[i] == '/' && s[i + 1u] == '*') {
+      i += 2u;
+      bool closed = false;
+      while (i + 1u < n) {
+        if (s[i] == '*' && s[i + 1u] == '/') {
+          i += 2u;
+          closed = true;
+          break;
+        }
+        i += 1u;
+      }
+      if (!closed) {
+        i = n;
+        break;
+      }
+      continue;
+    }
+    break;
+  }
+  if (i >= n) {
+    ctx->pos = n;
+    bg_cexpr_tok eof;
+    memset(&eof, 0, sizeof eof);
+    eof.kind = CE_TOK_EOF;
+    eof.start = n;
+    eof.end = n;
+    ctx->tok = eof;
+    return true;
+  }
+  const unsigned char c = (unsigned char)s[i];
+  bg_cexpr_tok tok;
+  memset(&tok, 0, sizeof tok);
+  tok.text = s + i;
+  tok.start = i;
+  if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_') {
+    i += 1u;
+    while (i < n) {
+      const unsigned char d = (unsigned char)s[i];
+      if ((d >= 'A' && d <= 'Z') || (d >= 'a' && d <= 'z') ||
+          (d >= '0' && d <= '9') || d == '_') {
+        i += 1u;
+      } else {
+        break;
+      }
+    }
+    tok.kind = CE_TOK_IDENT;
+  } else if (c >= '0' && c <= '9') {
+    while (i < n) {
+      const unsigned char d = (unsigned char)s[i];
+      if ((d >= '0' && d <= '9') || (d >= 'a' && d <= 'z') ||
+          (d >= 'A' && d <= 'Z') || d == '.' || d == '_') {
+        i += 1u;
+      } else {
+        break;
+      }
+    }
+    tok.kind = CE_TOK_NUMBER;
+  } else if (c == '\'') {
+    i += 1u;
+    if (i >= n || s[i] == '\n') {
+      return bg_cexpr_fail(ctx, tok.start, i < n ? i + 1u : n, ANL_DIAG_FORMAT,
+                           "unterminated character literal in constant "
+                           "expression");
+    }
+    uint64_t code = 0;
+    if (s[i] == '\\') {
+      i += 1u;
+      if (i >= n) {
+        return bg_cexpr_fail(ctx, tok.start, n, ANL_DIAG_FORMAT,
+                             "unterminated character literal in constant "
+                             "expression");
+      }
+      const char esc = s[i];
+      i += 1u;
+      bool escape_ok = true;
+      switch (esc) {
+        case 'n':
+          code = 10;
+          break;
+        case 't':
+          code = 9;
+          break;
+        case 'r':
+          code = 13;
+          break;
+        case 'a':
+          code = 7;
+          break;
+        case 'b':
+          code = 8;
+          break;
+        case 'f':
+          code = 12;
+          break;
+        case 'v':
+          code = 11;
+          break;
+        case '\\':
+          code = 0x5cu;
+          break;
+        case '\'':
+          code = 0x27u;
+          break;
+        case '"':
+          code = 0x22u;
+          break;
+        case '?':
+          code = 0x3fu;
+          break;
+        case 'x': {
+          size_t xd = 0;
+          while (i < n) {
+            const unsigned char h = (unsigned char)s[i];
+            unsigned d;
+            if (h >= '0' && h <= '9') {
+              d = (unsigned)(h - '0');
+            } else if (h >= 'a' && h <= 'f') {
+              d = (unsigned)(h - 'a') + 10u;
+            } else if (h >= 'A' && h <= 'F') {
+              d = (unsigned)(h - 'A') + 10u;
+            } else {
+              break;
+            }
+            code = code * 16u + (uint64_t)d;
+            xd += 1u;
+            i += 1u;
+          }
+          if (xd == 0u) {
+            escape_ok = false;
+          }
+          break;
+        }
+        default:
+          if (esc >= '0' && esc <= '7') {
+            code = (uint64_t)(unsigned char)(esc - '0');
+            unsigned od = 1u;
+            while (i < n && od < 3u && s[i] >= '0' && s[i] <= '7') {
+              code = code * 8u + (uint64_t)(unsigned char)(s[i] - '0');
+              i += 1u;
+              od += 1u;
+            }
+          } else {
+            escape_ok = false;
+          }
+          break;
+      }
+      if (!escape_ok) {
+        return bg_cexpr_fail(ctx, tok.start, i, ANL_DIAG_FORMAT,
+                             "invalid escape in character literal in constant "
+                             "expression");
+      }
+      if (code > 255u) {
+        return bg_cexpr_fail(ctx, tok.start, i, ANL_DIAG_TYPE_INVALID,
+                             "character literal escape is out of range in "
+                             "constant expression");
+      }
+    } else {
+      code = (uint64_t)(unsigned char)s[i];
+      i += 1u;
+    }
+    if (i >= n || s[i] == '\n') {
+      return bg_cexpr_fail(ctx, tok.start, i < n ? i + 1u : n, ANL_DIAG_FORMAT,
+                           "unterminated character literal in constant "
+                           "expression");
+    }
+    if (s[i] != '\'') {
+      /* Multiple characters before a terminator quote or end of line. */
+      bool terminated = false;
+      while (i < n && s[i] != '\n') {
+        if (s[i] == '\'') {
+          terminated = true;
+          break;
+        }
+        i += 1u;
+      }
+      if (!terminated) {
+        return bg_cexpr_fail(ctx, tok.start, i < n ? i + 1u : n,
+                             ANL_DIAG_FORMAT,
+                             "unterminated character literal in constant "
+                             "expression");
+      }
+      return bg_cexpr_fail(ctx, tok.start, i + 1u, ANL_DIAG_UNSUPPORTED,
+                           "multi-character character literals are not "
+                           "supported in bindgen constant expressions");
+    }
+    i += 1u;
+    tok.kind = CE_TOK_CHAR;
+    tok.char_code = code;
+  } else if (c == '"') {
+    i += 1u;
+    while (i < n && s[i] != '"' && s[i] != '\n') {
+      if (s[i] == '\\' && i + 1u < n) {
+        i += 1u;
+      }
+      i += 1u;
+    }
+    if (i >= n || s[i] != '"') {
+      return bg_cexpr_fail(ctx, tok.start, i < n ? i + 1u : n, ANL_DIAG_FORMAT,
+                           "unterminated string literal in constant "
+                           "expression");
+    }
+    i += 1u;
+    tok.kind = CE_TOK_STRING;
+  } else {
+    static const char *const two_char_ops[] = {
+        "<<", ">>", "<=", ">=", "==", "!=", "&&", "||",
+    };
+    bool matched = false;
+    if (i + 1u < n) {
+      for (size_t k = 0; k < sizeof two_char_ops / sizeof two_char_ops[0];
+           ++k) {
+        if (s[i] == two_char_ops[k][0] && s[i + 1u] == two_char_ops[k][1]) {
+          i += 2u;
+          matched = true;
+          break;
+        }
+      }
+    }
+    if (!matched) {
+      switch (c) {
+        case '+':
+        case '-':
+        case '*':
+        case '/':
+        case '%':
+        case '&':
+        case '|':
+        case '^':
+        case '~':
+        case '!':
+        case '?':
+        case ':':
+        case '<':
+        case '>':
+        case '=':
+        case ',':
+        case '(':
+        case ')':
+        case '[':
+        case ']':
+        case '{':
+        case '}':
+        case ';':
+          i += 1u;
+          matched = true;
+          break;
+        default:
+          break;
+      }
+    }
+    if (!matched) {
+      return bg_cexpr_fail(ctx, tok.start, tok.start + 1u, ANL_DIAG_FORMAT,
+                           "unexpected character in constant expression");
+    }
+    tok.kind = CE_TOK_PUNCT;
+  }
+  tok.len = i - tok.start;
+  tok.end = i;
+  ctx->pos = i;
+  ctx->tok = tok;
+  return true;
+}
+
+static bool bg_cexpr_nonzero(bg_cval v) {
+  return v.unsig ? v.bits != 0u : (int64_t)v.bits != 0;
+}
+
+static bool bg_cexpr_cmp(bg_cexpr_binop op, bg_cval a, bg_cval b) {
+  int c;
+  if (a.unsig || b.unsig) {
+    c = a.bits < b.bits ? -1 : (a.bits > b.bits ? 1 : 0);
+  } else {
+    const int64_t sa = (int64_t)a.bits;
+    const int64_t sb = (int64_t)b.bits;
+    c = sa < sb ? -1 : (sa > sb ? 1 : 0);
+  }
+  switch (op) {
+    case CE_OP_LT:
+      return c < 0;
+    case CE_OP_LE:
+      return c <= 0;
+    case CE_OP_GT:
+      return c > 0;
+    case CE_OP_GE:
+      return c >= 0;
+    case CE_OP_EQ:
+      return c == 0;
+    case CE_OP_NE:
+      return c != 0;
+    default:
+      return false;
+  }
+}
+
+/* Evaluation model: every value is a 64-bit two's-complement bit pattern;
+ * signed arithmetic wraps modulo 2^64 (defined wrap, consistent with the
+ * existing single-literal magnitude handling) and the usual-arithmetic-
+ * conversion rule is simplified to "unsigned wins". Runtime UB (division or
+ * modulo by zero, INT64_MIN / -1, shift counts outside [0, 63], left shift of
+ * a negative value) is a stable E_TYPE_INVALID rejection. */
+static bool bg_cexpr_eval_binop(bg_cexpr_ctx *ctx, bg_cexpr_binop op,
+                                bg_cval a, bg_cval b, bg_cval *out) {
+  const size_t start = ctx->expr_start;
+  const size_t end = ctx->tok.start;
+  const bool unsig = a.unsig || b.unsig;
+  bg_cval r;
+  memset(&r, 0, sizeof r);
+  r.unsig = unsig;
+  switch (op) {
+    case CE_OP_ADD:
+      r.bits = a.bits + b.bits;
+      break;
+    case CE_OP_SUB:
+      r.bits = a.bits - b.bits;
+      break;
+    case CE_OP_MUL:
+      r.bits = a.bits * b.bits;
+      break;
+    case CE_OP_DIV:
+    case CE_OP_MOD:
+      if (unsig) {
+        if (b.bits == 0u) {
+          return bg_cexpr_fail(ctx, start, end, ANL_DIAG_TYPE_INVALID,
+                               op == CE_OP_DIV
+                                   ? "division by zero in constant expression"
+                                   : "modulo by zero in constant expression");
+        }
+        r.bits = op == CE_OP_DIV ? a.bits / b.bits : a.bits % b.bits;
+      } else {
+        const int64_t sa = (int64_t)a.bits;
+        const int64_t sb = (int64_t)b.bits;
+        if (sb == 0) {
+          return bg_cexpr_fail(ctx, start, end, ANL_DIAG_TYPE_INVALID,
+                               op == CE_OP_DIV
+                                   ? "division by zero in constant expression"
+                                   : "modulo by zero in constant expression");
+        }
+        if (sa == INT64_MIN && sb == -1) {
+          return bg_cexpr_fail(ctx, start, end, ANL_DIAG_TYPE_INVALID,
+                               "integer division overflow in constant "
+                               "expression");
+        }
+        r.bits = (uint64_t)(op == CE_OP_DIV ? sa / sb : sa % sb);
+      }
+      break;
+    case CE_OP_SHL:
+    case CE_OP_SHR: {
+      const bool bad_count = b.unsig ? b.bits >= 64u
+                                     : ((int64_t)b.bits < 0 ||
+                                        (int64_t)b.bits >= 64);
+      if (bad_count) {
+        return bg_cexpr_fail(ctx, start, end, ANL_DIAG_TYPE_INVALID,
+                             "shift count is out of range in constant "
+                             "expression");
+      }
+      const unsigned count =
+          (unsigned)(b.unsig ? b.bits : (uint64_t)(int64_t)b.bits);
+      if (op == CE_OP_SHL && !a.unsig && (int64_t)a.bits < 0) {
+        return bg_cexpr_fail(ctx, start, end, ANL_DIAG_TYPE_INVALID,
+                             "left shift of a negative value in constant "
+                             "expression");
+      }
+      if (op == CE_OP_SHL) {
+        r.bits = a.bits << count;
+      } else {
+        r.bits = a.unsig ? a.bits >> count
+                         : (uint64_t)((int64_t)a.bits >> count);
+      }
+      r.unsig = a.unsig;
+      break;
+    }
+    case CE_OP_LT:
+    case CE_OP_LE:
+    case CE_OP_GT:
+    case CE_OP_GE:
+    case CE_OP_EQ:
+    case CE_OP_NE:
+      r.bits = bg_cexpr_cmp(op, a, b) ? 1u : 0u;
+      r.unsig = false;
+      break;
+    case CE_OP_BAND:
+      r.bits = a.bits & b.bits;
+      break;
+    case CE_OP_BXOR:
+      r.bits = a.bits ^ b.bits;
+      break;
+    case CE_OP_BOR:
+      r.bits = a.bits | b.bits;
+      break;
+    case CE_OP_LAND:
+      r.bits = bg_cexpr_nonzero(a) && bg_cexpr_nonzero(b) ? 1u : 0u;
+      r.unsig = false;
+      break;
+    case CE_OP_LOR:
+      r.bits = bg_cexpr_nonzero(a) || bg_cexpr_nonzero(b) ? 1u : 0u;
+      r.unsig = false;
+      break;
+  }
+  *out = r;
+  return true;
+}
+
+static bool bg_cexpr_decode_number(bg_cexpr_ctx *ctx, bg_cval *out) {
+  const bg_cexpr_tok *tok = &ctx->tok;
   const char *s = tok->text;
   const size_t n = tok->len;
-  if (n == 0u) {
-    return bg_fail(p, tok->start, tok->end, ANL_DIAG_TYPE_INVALID,
-                   "invalid integer literal in enum value");
-  }
+  bool looks_float = false;
+  bool saw_dot = false;
   unsigned base = 10;
   size_t i = 0;
   if (s[0] == '0' && n > 1u && (s[1] == 'x' || s[1] == 'X')) {
     base = 16;
     i = 2;
-  } else if (s[0] == '0' && n > 1u) {
+  } else if (s[0] == '0' && n > 1u && s[1] >= '0' && s[1] <= '9') {
     base = 8;
     i = 1;
   }
@@ -2870,7 +3362,7 @@ static bool bg_decode_int_literal(bg_parser *p, const bg_token *tok,
   size_t digits = 0;
   for (; i < n; ++i) {
     const unsigned char c = (unsigned char)s[i];
-    unsigned d = 0;
+    unsigned d;
     if (c >= '0' && c <= '9') {
       d = (unsigned)(c - '0');
     } else if (base == 16u && c >= 'a' && c <= 'f') {
@@ -2881,35 +3373,383 @@ static bool bg_decode_int_literal(bg_parser *p, const bg_token *tok,
       break;
     }
     if (d >= base) {
-      return bg_fail(p, tok->start, tok->end, ANL_DIAG_TYPE_INVALID,
-                     "invalid integer literal in enum value");
+      break;
     }
     if (mag > (UINT64_MAX - (uint64_t)d) / (uint64_t)base) {
-      return bg_fail(p, tok->start, tok->end, ANL_DIAG_TYPE_INVALID,
-                     "integer literal out of range in enum value");
+      return bg_cexpr_fail(ctx, tok->start, tok->end, ANL_DIAG_TYPE_INVALID,
+                           "integer literal is out of range in constant "
+                           "expression");
     }
     mag = mag * (uint64_t)base + (uint64_t)d;
     digits += 1u;
   }
-  if (digits == 0u) {
-    return bg_fail(p, tok->start, tok->end, ANL_DIAG_TYPE_INVALID,
-                   "invalid integer literal in enum value");
-  }
+  bool has_u = false;
   for (; i < n; ++i) {
     const char c = s[i];
-    if (c == 'u' || c == 'U' || c == 'l' || c == 'L') {
+    if (c == 'u' || c == 'U') {
+      has_u = true;
+    } else if (c == 'l' || c == 'L') {
+      /* l/L/ll/LL ranks do not change the evaluation width; accepted and
+       * ignored. */
+    } else if (c == '.') {
+      saw_dot = true;
+    } else if (c == 'e' || c == 'E' || c == 'p' || c == 'P' || c == '+' ||
+               c == '-') {
+      looks_float = true;
+    } else if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+               (c >= 'A' && c <= 'Z')) {
+      if (!saw_dot && !looks_float) {
+        return bg_cexpr_fail(ctx, tok->start, tok->end,
+                             ANL_DIAG_TYPE_INVALID,
+                             "invalid integer literal in constant expression");
+      }
+      /* fractional digits, a hexadecimal-float tail, or exponent digits */
+    } else {
+      return bg_cexpr_fail(ctx, tok->start, tok->end, ANL_DIAG_TYPE_INVALID,
+                           "invalid integer literal in constant expression");
+    }
+  }
+  if (saw_dot || looks_float) {
+    return bg_cexpr_fail(ctx, tok->start, tok->end, ANL_DIAG_UNSUPPORTED,
+                         "floating-point literals are not supported in "
+                         "bindgen constant expressions");
+  }
+  if (digits == 0u) {
+    return bg_cexpr_fail(ctx, tok->start, tok->end, ANL_DIAG_TYPE_INVALID,
+                         "invalid integer literal in constant expression");
+  }
+  /* Literal signedness: u/U suffix forces unsigned; otherwise the magnitude
+   * exceeding INT64_MAX is unsigned (matching the C promotion of large
+   * literals and the existing magnitude-only handling of single literals). */
+  out->bits = mag;
+  out->unsig = has_u || mag > (uint64_t)INT64_MAX;
+  return bg_cexpr_lex(ctx);
+}
+
+static bool bg_cexpr_find_enum_constant(bg_parser *p, const char *name,
+                                        size_t len, bg_cval *out) {
+  for (size_t i = 0; i < p->named_count; ++i) {
+    const bg_named *entry = p->named[i];
+    if (entry->kind != BG_NAMED_ENUM) {
       continue;
     }
-    return bg_fail(p, tok->start, tok->end, ANL_DIAG_UNSUPPORTED,
-                   "unsupported integer literal suffix in enum value");
+    const bg_scalar_info *info = bg_scalar_lookup(entry->underlying.name);
+    const bool is_signed = info != NULL && info->is_signed;
+    for (size_t j = 0; j < entry->value_count; ++j) {
+      const bg_enum_value *v = &entry->values[j];
+      if (v->name_len == len && memcmp(v->name, name, len) == 0) {
+        out->unsig = !is_signed;
+        out->bits = is_signed ? (uint64_t)v->svalue : v->uvalue;
+        return true;
+      }
+    }
   }
-  *out_mag = mag;
+  return false;
+}
+
+static bool bg_cexpr_is_type_keyword(const bg_cexpr_tok *t) {
+  static const char *const names[] = {
+      "void",    "char",     "short",  "int",      "long",   "float",
+      "double",  "signed",   "unsigned", "_Bool", "_Complex", "const",
+      "volatile", "struct", "union",  "enum",
+  };
+  for (size_t i = 0; i < sizeof names / sizeof names[0]; ++i) {
+    if (bg_cexpr_tok_is_name(t, names[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool bg_cexpr_parse_ternary(bg_cexpr_ctx *ctx, bg_cval *out);
+
+static bool bg_cexpr_parse_primary(bg_cexpr_ctx *ctx, bg_cval *out) {
+  const bg_cexpr_tok *tok = &ctx->tok;
+  bg_parser *p = ctx->p;
+  switch (tok->kind) {
+    case CE_TOK_EOF:
+      return bg_cexpr_fail(ctx, tok->start, tok->end, ANL_DIAG_FORMAT,
+                           "expected integer constant expression in %s",
+                           ctx->context);
+    case CE_TOK_STRING:
+      return bg_cexpr_fail(ctx, tok->start, tok->end, ANL_DIAG_UNSUPPORTED,
+                           "string literals are not supported in bindgen "
+                           "constant expressions");
+    case CE_TOK_CHAR:
+      out->bits = tok->char_code;
+      out->unsig = false;
+      return bg_cexpr_lex(ctx);
+    case CE_TOK_IDENT:
+      if (bg_cexpr_tok_is_name(tok, "sizeof")) {
+        return bg_cexpr_fail(ctx, tok->start, tok->end, ANL_DIAG_UNSUPPORTED,
+                             "sizeof is not supported in bindgen constant "
+                             "expressions");
+      }
+      {
+        bg_cval v;
+        if (!bg_cexpr_find_enum_constant(p, tok->text, tok->len, &v)) {
+          return bg_cexpr_fail(ctx, tok->start, tok->end,
+                               ANL_DIAG_TYPE_INVALID,
+                               "unknown enum constant '%.*s' in constant "
+                               "expression",
+                               (int)tok->len, tok->text);
+        }
+        *out = v;
+        return bg_cexpr_lex(ctx);
+      }
+    case CE_TOK_NUMBER:
+      return bg_cexpr_decode_number(ctx, out);
+    case CE_TOK_PUNCT:
+      break;
+  }
+  if (tok->kind == CE_TOK_PUNCT && tok->len == 1u && tok->text[0] == '(') {
+    if (ctx->depth >= BG_CEXPR_MAX_DEPTH) {
+      return bg_cexpr_fail(ctx, tok->start, tok->end, ANL_DIAG_FORMAT,
+                           "constant expression nesting exceeds limit of %u "
+                           "in %s",
+                           (unsigned)BG_CEXPR_MAX_DEPTH, ctx->context);
+    }
+    ctx->depth += 1u;
+    const size_t open_start = tok->start;
+    if (!bg_cexpr_lex(ctx)) {
+      return false;
+    }
+    /* Casts are out of scope: '(' followed by a type keyword or a declared
+     * typedef name is rejected instead of being misparsed. */
+    if (ctx->tok.kind == CE_TOK_IDENT &&
+        (bg_cexpr_is_type_keyword(&ctx->tok) ||
+         bg_find_typedef(p, ctx->tok.text, ctx->tok.len) != NULL)) {
+      ctx->depth -= 1u;
+      return bg_cexpr_fail(ctx, open_start, ctx->tok.end,
+                           ANL_DIAG_UNSUPPORTED,
+                           "casts are not supported in bindgen constant "
+                           "expressions");
+    }
+    bg_cval inner;
+    if (!bg_cexpr_parse_ternary(ctx, &inner)) {
+      return false;
+    }
+    if (!(ctx->tok.kind == CE_TOK_PUNCT && ctx->tok.len == 1u &&
+          ctx->tok.text[0] == ')')) {
+      return bg_cexpr_fail(ctx, open_start, ctx->tok.end, ANL_DIAG_FORMAT,
+                           "expected ')' in constant expression in %s",
+                           ctx->context);
+    }
+    if (!bg_cexpr_lex(ctx)) {
+      return false;
+    }
+    ctx->depth -= 1u;
+    *out = inner;
+    return true;
+  }
+  return bg_cexpr_fail(ctx, tok->start, tok->end, ANL_DIAG_FORMAT,
+                       "expected integer constant expression in %s",
+                       ctx->context);
+}
+
+static bool bg_cexpr_parse_unary(bg_cexpr_ctx *ctx, bg_cval *out) {
+  const bg_cexpr_tok *tok = &ctx->tok;
+  if (tok->kind == CE_TOK_PUNCT && tok->len == 1u) {
+    const char c = tok->text[0];
+    if (c == '+' || c == '-' || c == '~' || c == '!') {
+      if (ctx->depth >= BG_CEXPR_MAX_DEPTH) {
+        return bg_cexpr_fail(ctx, tok->start, tok->end, ANL_DIAG_FORMAT,
+                             "constant expression nesting exceeds limit of "
+                             "%u in %s",
+                             (unsigned)BG_CEXPR_MAX_DEPTH, ctx->context);
+      }
+      ctx->depth += 1u;
+      if (!bg_cexpr_lex(ctx)) {
+        return false;
+      }
+      bg_cval v;
+      if (!bg_cexpr_parse_unary(ctx, &v)) {
+        return false;
+      }
+      ctx->depth -= 1u;
+      switch (c) {
+        case '+':
+          *out = v;
+          return true;
+        case '-':
+          out->bits = (~v.bits) + 1u;
+          out->unsig = v.unsig;
+          return true;
+        case '~':
+          out->bits = ~v.bits;
+          out->unsig = v.unsig;
+          return true;
+        default:
+          out->bits = bg_cexpr_nonzero(v) ? 0u : 1u;
+          out->unsig = false;
+          return true;
+      }
+    }
+  }
+  return bg_cexpr_parse_primary(ctx, out);
+}
+
+typedef struct bg_cexpr_opinfo {
+  const char *text;
+  size_t len;
+  bg_cexpr_binop kind;
+} bg_cexpr_opinfo;
+
+static const bg_cexpr_opinfo bg_cexpr_level_ops[][4] = {
+    {{"||", 2u, CE_OP_LOR}},
+    {{"&&", 2u, CE_OP_LAND}},
+    {{"|", 1u, CE_OP_BOR}},
+    {{"^", 1u, CE_OP_BXOR}},
+    {{"&", 1u, CE_OP_BAND}},
+    {{"==", 2u, CE_OP_EQ}, {"!=", 2u, CE_OP_NE}},
+    {{"<", 1u, CE_OP_LT},
+     {"<=", 2u, CE_OP_LE},
+     {">", 1u, CE_OP_GT},
+     {">=", 2u, CE_OP_GE}},
+    {{"<<", 2u, CE_OP_SHL}, {">>", 2u, CE_OP_SHR}},
+    {{"+", 1u, CE_OP_ADD}, {"-", 1u, CE_OP_SUB}},
+    {{"*", 1u, CE_OP_MUL}, {"/", 1u, CE_OP_DIV}, {"%", 1u, CE_OP_MOD}},
+};
+
+#define BG_CEXPR_LEVEL_COUNT \
+  (sizeof bg_cexpr_level_ops / sizeof bg_cexpr_level_ops[0])
+
+static const bg_cexpr_opinfo *bg_cexpr_match_op(const bg_cexpr_tok *tok,
+                                                size_t level) {
+  if (tok->kind != CE_TOK_PUNCT) {
+    return NULL;
+  }
+  const bg_cexpr_opinfo *ops = bg_cexpr_level_ops[level];
+  for (size_t i = 0; i < 4u; ++i) {
+    if (ops[i].text == NULL) {
+      break;
+    }
+    if (tok->len == ops[i].len && memcmp(tok->text, ops[i].text, ops[i].len) ==
+                                      0) {
+      return &ops[i];
+    }
+  }
+  return NULL;
+}
+
+static bool bg_cexpr_parse_binary(bg_cexpr_ctx *ctx, size_t level,
+                                  bg_cval *out) {
+  if (level >= BG_CEXPR_LEVEL_COUNT) {
+    return bg_cexpr_parse_unary(ctx, out);
+  }
+  bg_cval left;
+  if (!bg_cexpr_parse_binary(ctx, level + 1u, &left)) {
+    return false;
+  }
+  for (;;) {
+    const bg_cexpr_opinfo *op = bg_cexpr_match_op(&ctx->tok, level);
+    if (op == NULL) {
+      break;
+    }
+    if (!bg_cexpr_lex(ctx)) {
+      return false;
+    }
+    bg_cval right;
+    if (!bg_cexpr_parse_binary(ctx, level + 1u, &right)) {
+      return false;
+    }
+    if (op->kind == CE_OP_LAND || op->kind == CE_OP_LOR) {
+      left.bits = (op->kind == CE_OP_LAND
+                       ? bg_cexpr_nonzero(left) && bg_cexpr_nonzero(right)
+                       : bg_cexpr_nonzero(left) || bg_cexpr_nonzero(right))
+                      ? 1u
+                      : 0u;
+      left.unsig = false;
+      continue;
+    }
+    if (!bg_cexpr_eval_binop(ctx, op->kind, left, right, &left)) {
+      return false;
+    }
+  }
+  *out = left;
   return true;
 }
 
-static bool bg_format_enum_value(bg_parser *p, const bg_scalar_info *info,
-                                 bool neg, uint64_t mag, size_t start,
-                                 size_t end, bg_enum_value *out) {
+static bool bg_cexpr_parse_ternary(bg_cexpr_ctx *ctx, bg_cval *out) {
+  bg_cval cond;
+  if (!bg_cexpr_parse_binary(ctx, 0u, &cond)) {
+    return false;
+  }
+  const bg_cexpr_tok *tok = &ctx->tok;
+  if (!(tok->kind == CE_TOK_PUNCT && tok->len == 1u && tok->text[0] == '?')) {
+    *out = cond;
+    return true;
+  }
+  if (ctx->depth >= BG_CEXPR_MAX_DEPTH) {
+    return bg_cexpr_fail(ctx, tok->start, tok->end, ANL_DIAG_FORMAT,
+                         "constant expression nesting exceeds limit of %u "
+                         "in %s",
+                         (unsigned)BG_CEXPR_MAX_DEPTH, ctx->context);
+  }
+  ctx->depth += 1u;
+  if (!bg_cexpr_lex(ctx)) {
+    return false;
+  }
+  bg_cval if_true;
+  if (!bg_cexpr_parse_ternary(ctx, &if_true)) {
+    return false;
+  }
+  tok = &ctx->tok;
+  if (!(tok->kind == CE_TOK_PUNCT && tok->len == 1u && tok->text[0] == ':')) {
+    return bg_cexpr_fail(ctx, tok->start, tok->end, ANL_DIAG_FORMAT,
+                         "expected ':' in conditional constant expression in "
+                         "%s",
+                         ctx->context);
+  }
+  if (!bg_cexpr_lex(ctx)) {
+    return false;
+  }
+  bg_cval if_false;
+  if (!bg_cexpr_parse_ternary(ctx, &if_false)) {
+    return false;
+  }
+  ctx->depth -= 1u;
+  *out = bg_cexpr_nonzero(cond) ? if_true : if_false;
+  return true;
+}
+
+static bool bg_parse_const_expr(bg_parser *p, const char *context,
+                                size_t start, bg_cval *out, size_t *end_pos) {
+  if (p->failed) {
+    return false;
+  }
+  bg_cexpr_ctx ctx;
+  memset(&ctx, 0, sizeof ctx);
+  ctx.p = p;
+  ctx.context = context;
+  ctx.expr_start = start;
+  ctx.pos = start;
+  if (!bg_cexpr_lex(&ctx)) {
+    return false;
+  }
+  bg_cval v;
+  if (!bg_cexpr_parse_ternary(&ctx, &v)) {
+    return false;
+  }
+  *out = v;
+  *end_pos = ctx.tok.start;
+  /* ctx.tok is the lookahead token just past the expression; callers check
+   * their own terminator (',' / '}' for enum values, ']' for array lengths)
+   * and emit the stable syntax diagnostic otherwise. */
+  p->pos = ctx.tok.start;
+  p->has_peek = false;
+  p->tok = bg_lex(p);
+  return true;
+}
+
+/* Range-checks an evaluated constant against the enum underlying type and
+ * formats the stored integer. Signed underlying types accept every signed
+ * value in [-2^(bits-1), 2^(bits-1)-1]; unsigned values must fit the positive
+ * range. Unsigned underlying types accept unsigned values up to 2^bits-1 and
+ * non-negative signed values within that range. */
+static bool bg_select_enum_value(bg_parser *p, const bg_scalar_info *info,
+                                 bg_cval v, size_t start, size_t end,
+                                 bg_enum_value *out) {
   char tmp[64];
   if (info->is_signed) {
     const uint64_t max_pos =
@@ -2918,20 +3758,23 @@ static bool bg_format_enum_value(bg_parser *p, const bg_scalar_info *info,
             : (((uint64_t)1u << (info->bits - 1u)) - 1u);
     const uint64_t max_neg_mag = (uint64_t)1u << (info->bits - 1u);
     int64_t value = 0;
-    if (neg) {
-      if (mag > max_neg_mag) {
+    if (v.unsig) {
+      if (v.bits > max_pos) {
         return bg_fail(p, start, end, ANL_DIAG_TYPE_INVALID,
                        "enum value is out of range for underlying type '%s'",
                        info->name);
       }
-      value = mag == max_neg_mag ? INT64_MIN : -(int64_t)mag;
+      value = (int64_t)v.bits;
     } else {
-      if (mag > max_pos) {
+      value = (int64_t)v.bits;
+      const bool in_range =
+          info->bits >= 64u ||
+          (value >= -(int64_t)max_neg_mag && value <= (int64_t)max_pos);
+      if (!in_range) {
         return bg_fail(p, start, end, ANL_DIAG_TYPE_INVALID,
                        "enum value is out of range for underlying type '%s'",
                        info->name);
       }
-      value = (int64_t)mag;
     }
     int written = snprintf(tmp, sizeof tmp, "%lld", (long long)value);
     if (written < 0 || (size_t)written >= sizeof tmp) {
@@ -2944,26 +3787,27 @@ static bool bg_format_enum_value(bg_parser *p, const bg_scalar_info *info,
     return out->text != NULL;
   }
   const uint64_t max_u =
-      info->bits >= 64u
-          ? UINT64_MAX
-          : (((uint64_t)1u << info->bits) - 1u);
-  if (neg) {
+      info->bits >= 64u ? UINT64_MAX : (((uint64_t)1u << info->bits) - 1u);
+  if (!v.unsig) {
+    const int64_t sval = (int64_t)v.bits;
+    if (sval < 0) {
+      return bg_fail(p, start, end, ANL_DIAG_TYPE_INVALID,
+                     "enum value is out of range for underlying type '%s'",
+                     info->name);
+    }
+  }
+  if (v.bits > max_u) {
     return bg_fail(p, start, end, ANL_DIAG_TYPE_INVALID,
                    "enum value is out of range for underlying type '%s'",
                    info->name);
   }
-  if (mag > max_u) {
-    return bg_fail(p, start, end, ANL_DIAG_TYPE_INVALID,
-                   "enum value is out of range for underlying type '%s'",
-                   info->name);
-  }
-  int written = snprintf(tmp, sizeof tmp, "%llu", (unsigned long long)mag);
+  int written = snprintf(tmp, sizeof tmp, "%llu", (unsigned long long)v.bits);
   if (written < 0 || (size_t)written >= sizeof tmp) {
     p->oom = true;
     return false;
   }
   out->svalue = 0;
-  out->uvalue = mag;
+  out->uvalue = v.bits;
   out->text = bg_strndup(p, tmp, (size_t)written);
   return out->text != NULL;
 }
@@ -3070,26 +3914,17 @@ static bool bg_parse_enum_body(bg_parser *p, bg_named *entry,
     value.name = name;
     value.name_len = name_tok.len;
     if (bg_is_punct(&p->tok, '=')) {
-      bg_advance(p);
-      bool neg = false;
-      if (bg_is_punct(&p->tok, '-')) {
-        neg = true;
-        bg_advance(p);
-      } else if (bg_is_punct(&p->tok, '+')) {
-        bg_advance(p);
-      }
-      if (p->tok.kind != BG_TOK_NUMBER) {
-        return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
-                       "expected integer literal in enum value");
-      }
-      const bg_token num_tok = p->tok;
-      bg_advance(p);
-      uint64_t mag = 0;
-      if (!bg_decode_int_literal(p, &num_tok, &mag)) {
+      /* Consume '=' without advancing the main lexer: the constant
+       * expression sub-lexer takes over right after it. */
+      const size_t expr_start = bg_cexpr_scan_start(p, p->tok.end);
+      bg_cval cval;
+      size_t expr_end = 0;
+      if (!bg_parse_const_expr(p, "enum value", expr_start, &cval,
+                               &expr_end)) {
         return false;
       }
-      if (!bg_format_enum_value(p, info, neg, mag, num_tok.start,
-                                num_tok.end, &value)) {
+      if (!bg_select_enum_value(p, info, cval, expr_start, expr_end,
+                                &value)) {
         return false;
       }
     } else {
