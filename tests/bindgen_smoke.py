@@ -25,9 +25,10 @@ enum/field/callback/global-metadata rejections, bounded integer constant
 expressions for enum member values and fixed array lengths (literals,
 character literals, parentheses, unary/binary/ternary operators,
 previously declared enum constants, bounded sizeof(TYPE), bounded
-`_Alignof(TYPE)` (scalars/aliases/typedefs, pointers, complete named
-aggregates/enums, fixed/multidimensional arrays; baseline target only, not in
-`#if`/`#elif`) and bounded
+`_Alignof(TYPE)` and its C23 `alignof(TYPE)` alias (scalars/aliases/typedefs,
+pointers, complete named aggregates/enums, fixed/multidimensional arrays;
+baseline target only, not in `#if`/`#elif`, diagnostics use the source
+spelling, `alignof` remains an ordinary identifier in declarations) and bounded
 integer casts `(TYPE) expr` with truncating sign/zero extension and `_Bool`
 normalization, with stable rejections for division by
 zero, out-of-range shifts, unknown/forward/self references, unsupported
@@ -5324,6 +5325,336 @@ int32_t al_bounds_size(void) { return (int32_t)sizeof(al_bounds); }
 
 
 
+def expect_alignof_c23():
+    global CHECK_COUNT, NEG_COUNT
+    # C23 alignof spelling in enum values, array lengths, macro bodies and
+    # file-scope / struct member-list assertions, mixed with _Alignof.
+    simple = TMP / "alignof_c23_simple.h"
+    simple.write_text(
+        "#define AL23_INT alignof(int)\n"
+        "#define AL23_EXPR (alignof(struct c23_box) * 2 + alignof(char))\n"
+        "struct c23_box { char c; double d; };\n"
+        "union c23_un { char c; long l; };\n"
+        "enum c23_kind { c23_kind_a = 1 };\n"
+        "typedef int c23_i32;\n"
+        "typedef struct c23_box c23_box_t;\n"
+        "enum e {\n"
+        "  a = alignof(int),\n"
+        "  b = AL23_INT,\n"
+        "  c = alignof(long) * 2,\n"
+        "  d = alignof(struct c23_box) + _Alignof(char),\n"
+        "  e = alignof(int *) + alignof(c23_box_t),\n"
+        "  f = alignof(union c23_un) + alignof(enum c23_kind),\n"
+        "  g = alignof(int[3]) + alignof(const volatile long),\n"
+        "  h = alignof(c23_i32) + alignof(double[2][3]),\n"
+        "  i = AL23_EXPR + alignof(int[alignof(long)]),\n"
+        "  j = alignof(c23_box_t[2]) + alignof(int *[3])\n"
+        "};\n"
+        "typedef int arr[alignof(double)];\n"
+        "struct s {\n"
+        "  arr data;\n"
+        "  _Static_assert(alignof(struct c23_box) == 8, \"member box\");\n"
+        "  static_assert(alignof(int) == 4);\n"
+        "};\n"
+        "_Static_assert(alignof(int) == 4);\n"
+        "_Static_assert(alignof(struct c23_box) == 8, \"box align\");\n"
+        "_Static_assert(alignof(struct s) == 4);\n"
+        "static_assert(_Alignof(int[2][3]) == alignof(int[2]), \"mixed\");\n"
+        "int take(struct s v);\n")
+    ps = bindgen(simple, None, binding_id="example.al23simple")
+    if ps.returncode != 0:
+        fail("bindgen C23 alignof simple positive", ps)
+    stext = ps.stdout.decode()
+    for needle in (
+            "(value a 4)", "(value b 4)", "(value c 16)",
+            "(value d 9)", "(value e 16)", "(value f 12)",
+            "(value g 12)", "(value h 12)", "(value i 21)",
+            "(value j 16)", "(array c-int 8)",
+            "(layout-check (size 16) (align 8) (offset c 0) "
+            "(offset d 8))",
+            "(layout-check (size 8) (align 8) (offset c 0) "
+            "(offset l 0))",
+            "(layout-check (size 32) (align 4) (offset data 0))"):
+        if needle not in stext:
+            fail(f"bindgen C23 alignof simple output missing {needle!r}",
+                 extra=stext)
+    CHECK_COUNT += 1
+
+    # _Alignof and alignof are exact aliases: identical headers using either
+    # spelling emit byte-identical output.
+    legacy = TMP / "alignof_c23_legacy.h"
+    c23 = TMP / "alignof_c23_alias.h"
+    template = (
+        "#define AL_PARITY %s(int)\n"
+        "struct p_box { char c; double d; };\n"
+        "enum p_e { pa = %s(int), pb = AL_PARITY, "
+        "pc = %s(double) };\n"
+        "typedef int p_arr[%s(struct p_box)];\n"
+        "struct p_s { p_arr data; };\n"
+        "_Static_assert(%s(struct p_box) == 8);\n"
+        "int take_p(struct p_s s);\n")
+    legacy.write_text(template % (("_Alignof",) * 5))
+    c23.write_text(template % (("alignof",) * 5))
+    pb1 = bindgen(legacy, None, binding_id="example.al23alias")
+    pb2 = bindgen(c23, None, binding_id="example.al23alias")
+    if pb1.returncode != 0 or pb2.returncode != 0:
+        fail("bindgen C23 alignof spelling parity positive",
+             pb1 if pb1.returncode else pb2)
+    if pb1.stdout != pb2.stdout:
+        fail("C23 alignof and _Alignof outputs differ",
+             extra=pb1.stdout.decode())
+    CHECK_COUNT += 1
+
+    # Declarations keep alignof/alignof_foo as ordinary identifiers.
+    decl_fn = TMP / "alignof_c23_decl_fn.h"
+    decl_fn.write_text(
+        "int alignof(void);\n"
+        "int alignof_foo(int x);\n"
+        "struct alignof_holder { int alignof; };\n")
+    pd = bindgen(decl_fn, None, binding_id="example.al23decl")
+    if pd.returncode != 0:
+        fail("bindgen C23 alignof declaration identifiers positive", pd)
+    dtext = pd.stdout.decode()
+    for needle in ('(fn alignof\n      (symbol "alignof")',
+                   '(fn alignof_foo\n      (symbol "alignof_foo")',
+                   "(field alignof c-int)"):
+        if needle not in dtext:
+            fail(f"bindgen C23 alignof declaration output missing "
+                 f"{needle!r}", extra=dtext)
+    CHECK_COUNT += 1
+
+    decl_var = TMP / "alignof_c23_decl_var.h"
+    decl_var.write_text(
+        "extern int alignof;\n"
+        "int alignof_foo(void);\n")
+    pv = bindgen(decl_var, None, binding_id="example.al23declvar")
+    if pv.returncode != 0:
+        fail("bindgen C23 alignof global identifier positive", pv)
+    vtext = pv.stdout.decode()
+    for needle in ('(global alignof\n      (symbol "alignof")\n'
+                   "      (type c-int)\n      (mutable true))",
+                   '(fn alignof_foo\n      (symbol "alignof_foo")'):
+        if needle not in vtext:
+            fail(f"bindgen C23 alignof global output missing {needle!r}",
+                 extra=vtext)
+    CHECK_COUNT += 1
+
+    # Headers without alignof stay byte-identical to their literal-evaluated
+    # form (the main lexer and emitter are untouched).
+    plain_h = TMP / "alignof_c23_free_plain.h"
+    plain_h.write_text(
+        "#define F23_ARR 4\n"
+        "enum f23_vals { f23_a = 1 << 2, f23_b = f23_a + 1 };\n"
+        "typedef int f23_arr[f23_b - 1];\n"
+        "struct f23_s { int data[f23_b]; char tail[f23_a]; };\n"
+        "int take_f23(struct f23_s s, f23_arr a);\n")
+    literal_h = TMP / "alignof_c23_free_literal.h"
+    literal_h.write_text(
+        "enum f23_vals { f23_a = 4, f23_b = 5 };\n"
+        "typedef int f23_arr[4];\n"
+        "struct f23_s { int data[5]; char tail[4]; };\n"
+        "int take_f23(struct f23_s s, f23_arr a);\n")
+    pb1 = bindgen(plain_h, None, binding_id="example.f23")
+    pb2 = bindgen(literal_h, None, binding_id="example.f23")
+    if pb1.returncode != 0 or pb2.returncode != 0:
+        fail("bindgen C23 alignof-free stability positive",
+             pb1 if pb1.returncode else pb2)
+    if pb1.stdout != pb2.stdout:
+        fail("C23 alignof-free header output changed vs literal header",
+             extra=pb1.stdout.decode())
+    CHECK_COUNT += 1
+
+    # Real clang C23 library using alignof in enum values, array bounds and
+    # file-scope/member static assertions with dynamic/static parity.
+    aldir = TMP / "alignof_c23_lib"
+    aldir.mkdir()
+    header = aldir / "alignof_c23lib.h"
+    header.write_text("""#include <stdint.h>
+#include <stddef.h>
+
+typedef int32_t al23_i32;
+struct al23_wide { char c; double d; };
+enum al23_kind { al23_kind_a = 1 };
+
+#define AL23_INT alignof(int)
+#define AL23_STRUCT (alignof(struct al23_wide) * 2 + alignof(char))
+#define AL23_NESTED (AL23_STRUCT + alignof(long))
+
+enum al23_vals {
+  av_int = alignof(int),
+  av_wide = alignof(struct al23_wide),
+  av_ptr = alignof(void *),
+  av_arr = alignof(int[2][3]),
+  av_qual = alignof(const volatile long),
+  av_enum = alignof(enum al23_kind),
+  av_td = alignof(al23_i32),
+  av_mixed = _Alignof(short) + alignof(long),
+  av_expr = alignof(struct al23_wide) * 2 + alignof(char),
+  av_macro = AL23_INT,
+  av_macro_nested = AL23_NESTED
+};
+
+typedef int al23_bounds[alignof(struct al23_wide) * 3];
+struct al23_shapes {
+  int grid[2][alignof(double)];
+  char tail[alignof(long) - alignof(int)];
+  _Static_assert(alignof(struct al23_wide) == 8, "member wide");
+  _Static_assert(alignof(int) == _Alignof(int));
+};
+struct al23_bounds_box { al23_bounds bounds; };
+_Static_assert(alignof(al23_bounds) == 4, "bounds align");
+static_assert(alignof(int[2][3]) == 4, "array align");
+_Static_assert(AL23_NESTED == 25);
+
+int32_t al23_layout_probe(void);
+int32_t al23_enum_checks(void);
+int32_t al23_shape_checks(void);
+int32_t al23_macro_value(void);
+int32_t al23_bounds_size(void);
+""")
+    src = aldir / "alignof_c23lib.c"
+    src.write_text("""#include "alignof_c23lib.h"
+#include <stddef.h>
+int32_t al23_layout_probe(void) {
+  if (alignof(int) != 4) return 101;
+  if (alignof(struct al23_wide) != 8) return 102;
+  if (alignof(void *) != 8) return 103;
+  if (alignof(int[2][3]) != 4) return 104;
+  if (alignof(const volatile long) != 8) return 105;
+  if (alignof(enum al23_kind) != 4) return 106;
+  if (alignof(al23_i32) != 4) return 107;
+  if (alignof(al23_bounds) != 4) return 108;
+  return 0;
+}
+int32_t al23_enum_checks(void) {
+  if (av_int != alignof(int)) return 201;
+  if (av_wide != alignof(struct al23_wide)) return 202;
+  if (av_ptr != alignof(void *)) return 203;
+  if (av_arr != alignof(int[2][3])) return 204;
+  if (av_qual != alignof(const volatile long)) return 205;
+  if (av_enum != alignof(enum al23_kind)) return 206;
+  if (av_td != alignof(al23_i32)) return 207;
+  if (av_mixed != (_Alignof(short) + alignof(long))) return 208;
+  if (av_expr != (alignof(struct al23_wide) * 2 + alignof(char)))
+    return 209;
+  if (av_macro != AL23_INT) return 210;
+  if (av_macro_nested != AL23_NESTED) return 211;
+  return 0;
+}
+int32_t al23_shape_checks(void) {
+  if (sizeof(struct al23_shapes) != 68) return 301;
+  if (offsetof(struct al23_shapes, grid) != 0) return 302;
+  if (offsetof(struct al23_shapes, tail) != 64) return 303;
+  if (sizeof(struct al23_bounds_box) != 96) return 304;
+  if (sizeof(al23_bounds) != 96) return 305;
+  if (alignof(struct al23_shapes) != 4) return 306;
+  return 0;
+}
+int32_t al23_macro_value(void) { return (int32_t)AL23_NESTED; }
+int32_t al23_bounds_size(void) { return (int32_t)sizeof(al23_bounds); }
+""")
+    lib = aldir / "libalignof_c23lib.so"
+    cc = run([CLANG, "-shared", "-fPIC", "-std=c23", "-I", aldir, src,
+              "-o", lib])
+    if cc.returncode != 0:
+        fail("compile C23 alignof C library", cc)
+    obj = aldir / "alignof_c23lib.o"
+    cc_obj = run([CLANG, "-c", "-O2", "-fPIC", "-std=c23", "-I", aldir,
+                  src, "-o", obj])
+    if cc_obj.returncode != 0:
+        fail("compile C23 alignof static C object", cc_obj)
+    static_lib = aldir / "libalignof_c23lib.a"
+    ar = run([AR, "rcs", static_lib, obj])
+    if ar.returncode != 0:
+        fail("archive C23 alignof C library", ar)
+    binding = TMP / "alignof_c23lib.anlbind"
+    pb = bindgen(header, binding, link_name="alignof_c23lib",
+                 runtime_name=str(lib), binding_id="example.al23lib")
+    if pb.returncode != 0:
+        fail("bindgen C23 alignof library positive", pb)
+    text = binding.read_text()
+    expected = [
+        "(value av_int 4)", "(value av_wide 8)", "(value av_ptr 8)",
+        "(value av_arr 4)", "(value av_qual 8)", "(value av_enum 4)",
+        "(value av_td 4)", "(value av_mixed 10)", "(value av_expr 17)",
+        "(value av_macro 4)", "(value av_macro_nested 25)",
+        "(field grid (array (array c-int 8) 2))",
+        "(field tail (array c-char 4))",
+        "(field bounds (array c-int 24))",
+        "(layout-check (size 16) (align 8) (offset c 0) "
+        "(offset d 8))",
+        "(layout-check (size 68) (align 4) (offset grid 0) "
+        "(offset tail 64))",
+        "(layout-check (size 96) (align 4) (offset bounds 0))",
+    ]
+    for needle in expected:
+        if needle not in text:
+            fail(f"bindgen C23 alignof library output missing {needle!r}",
+                 extra=text)
+    CHECK_COUNT += 1
+
+    app = TMP / "alignof_c23_app.anl"
+    app.write_text("""(anl 1 (module al23lib.app)
+  (fn main (params) (ret i32) (effects io alloc abort task)
+    (println (unsafe (call.extern example.al23lib al23_layout_probe)))
+    (println (unsafe (call.extern example.al23lib al23_enum_checks)))
+    (println (unsafe (call.extern example.al23lib al23_shape_checks)))
+    (println (unsafe (call.extern example.al23lib al23_macro_value)))
+    (println (unsafe (call.extern example.al23lib al23_bounds_size)))
+    (return (const i32 0))))
+""")
+    expected_out = b"0\n0\n0\n25\n96\n"
+    chk = run([ANLANG, "ffi-check", ABI, binding, app])
+    if chk.returncode != 0 or b"ffi check ok:" not in chk.stdout:
+        fail("ffi-check generated C23 alignof binding", chk)
+    ir = run([ANLANG, "ffi-run", ABI, binding, app])
+    if ir.returncode != 0 or ir.stderr or ir.stdout != expected_out + b"0\n":
+        fail("ffi-run generated C23 alignof binding mismatch",
+             extra=f"stdout={ir.stdout!r}", proc=ir)
+    ll = TMP / "alignof_c23_app.ll"
+    em = run([ANLANG, "ffi-emit-llvm", ABI, binding, app, ll])
+    if em.returncode != 0 or em.stderr or not ll.exists():
+        fail("ffi-emit-llvm generated C23 alignof binding", em)
+    exe = TMP / "alignof_c23_app.bin"
+    cc2 = run([CLANG, "-O2", ll, "-o", exe, f"-L{aldir}",
+               "-lalignof_c23lib", f"-Wl,-rpath,{aldir}", "-lm", "-ldl"])
+    if cc2.returncode != 0 or cc2.stderr:
+        fail("clang link generated C23 alignof binding IR", cc2)
+    rn = subprocess.run([str(exe)], cwd=str(ROOT), env=clean_env(),
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        timeout=60)
+    if rn.returncode != 0 or rn.stderr or rn.stdout != expected_out:
+        fail("native generated C23 alignof binding mismatch",
+             extra=f"stdout={rn.stdout!r} expected={expected_out!r}")
+    static_exe = TMP / "alignof_c23_app_static.bin"
+    cc_s = run([CLANG, "-O2", ll, static_lib, "-o", static_exe, "-lm",
+                "-ldl"])
+    if cc_s.returncode != 0 or cc_s.stderr:
+        fail("clang static link generated C23 alignof binding IR", cc_s)
+    rns = subprocess.run([str(static_exe)], cwd=str(ROOT), env=clean_env(),
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         timeout=60)
+    if rns.returncode != 0 or rns.stderr or rns.stdout != expected_out:
+        fail("native static generated C23 alignof binding mismatch",
+             extra=f"stdout={rns.stdout!r} expected={expected_out!r}")
+    CHECK_COUNT += 1
+
+    # Non-baseline targets reject alignof with the spelling-specific message.
+    nonbase_h = TMP / "alignof_c23_nonbase.h"
+    nonbase_h.write_text("typedef int arr[alignof(long)];\nint f(int x);\n")
+    nonbase_out = TMP / "alignof_c23_nonbase.anlbind"
+    pnb = bindgen(nonbase_h, nonbase_out, target="aarch64-unknown-linux-gnu")
+    if pnb.returncode != 1:
+        fail("bindgen C23 alignof non-baseline: expected exit 1", pnb)
+    err = pnb.stderr.decode("utf-8", "replace")
+    if ("E_UNSUPPORTED" not in err or
+            "alignof requires the baseline x86-64 SysV target" not in err):
+        fail("bindgen C23 alignof non-baseline: missing diagnostic", pnb)
+    if nonbase_out.exists():
+        fail("bindgen C23 alignof non-baseline: wrote output on rejection")
+    NEG_COUNT += 1
+
+
 def expect_casts():
     global CHECK_COUNT, NEG_COUNT
     # Direct positive matrix: integer casts in enum values, macro bodies and
@@ -7342,6 +7673,114 @@ def expect_rejections():
         ("alignof_overflow_array",
          "enum e { a = _Alignof(int[4611686018427387904]) };",
          "E_TYPE_INVALID", "_Alignof type size overflows"),
+        ("alignof_c23_expr_ident",
+         "enum e { x = 1, a = alignof(x) };",
+         "E_UNSUPPORTED", "alignof of expressions is not supported"),
+        ("alignof_c23_expr_number",
+         "enum e { a = alignof(1) };",
+         "E_UNSUPPORTED", "alignof of expressions is not supported"),
+        ("alignof_c23_expr_arith",
+         "enum e { a = alignof(1 + 2) };",
+         "E_UNSUPPORTED", "alignof of expressions is not supported"),
+        ("alignof_c23_expr_enum_constant",
+         "enum f { x = 1 }; enum e { a = alignof(x) };",
+         "E_UNSUPPORTED", "alignof of expressions is not supported"),
+        ("alignof_c23_no_parens",
+         "enum e { a = alignof int };",
+         "E_UNSUPPORTED", "alignof requires a parenthesized type name"),
+        ("alignof_c23_no_parens_ident",
+         "enum e { x = 1, a = alignof x };",
+         "E_UNSUPPORTED", "alignof requires a parenthesized type name"),
+        ("alignof_c23_empty",
+         "enum e { a = alignof() };",
+         "FORMAT", "expected type name inside alignof"),
+        ("alignof_c23_missing_close_paren",
+         "enum e { a = alignof(int };",
+         "FORMAT", "expected ')' after alignof type name"),
+        ("alignof_c23_trailing_operator",
+         "enum e { a = alignof(int) + };",
+         "FORMAT", "expected integer constant expression"),
+        ("alignof_c23_trailing_tokens",
+         "enum e { a = alignof(int) 3 };",
+         "FORMAT", "expected ',' or '}'"),
+        ("alignof_c23_void",
+         "enum e { a = alignof(void) };",
+         "E_TYPE_INVALID", "invalid application of alignof to void type"),
+        ("alignof_c23_incomplete_struct",
+         "struct missing; enum e { a = alignof(struct missing) };",
+         "E_UNSUPPORTED",
+         "incomplete struct 'missing' cannot be used with alignof"),
+        ("alignof_c23_typedef_incomplete",
+         "struct missing; typedef struct missing missing_t; "
+         "enum e { a = alignof(missing_t) };",
+         "E_UNSUPPORTED",
+         "incomplete struct 'missing' cannot be used with alignof"),
+        ("alignof_c23_opaque_struct",
+         "struct opaque; enum e { a = alignof(struct opaque) };",
+         "E_UNSUPPORTED",
+         "incomplete struct 'opaque' cannot be used with alignof"),
+        ("alignof_c23_unknown_struct",
+         "enum e { a = alignof(struct ghost) };",
+         "E_TYPE_INVALID", "unknown struct 'ghost' in alignof"),
+        ("alignof_c23_unknown_union",
+         "enum e { a = alignof(union ghost) };",
+         "E_TYPE_INVALID", "unknown union 'ghost' in alignof"),
+        ("alignof_c23_unknown_enum",
+         "enum e { a = alignof(enum ghost) };",
+         "E_TYPE_INVALID", "unknown enum 'ghost' in alignof"),
+        ("alignof_c23_unknown_type",
+         "enum e { a = alignof(unknown_t) };",
+         "E_UNSUPPORTED", "alignof of expressions is not supported"),
+        ("alignof_c23_tag_kind_mismatch",
+         "struct s { int x; }; enum e { a = alignof(union s) };",
+         "E_TYPE_INVALID", "tag 's' is not a union in alignof"),
+        ("alignof_c23_function_type",
+         "enum e { a = alignof(int(void)) };",
+         "E_UNSUPPORTED", "unsupported alignof type form"),
+        ("alignof_c23_function_pointer",
+         "enum e { a = alignof(int (*)(void)) };",
+         "E_UNSUPPORTED", "unsupported alignof type form"),
+        ("alignof_c23_pointer_to_array",
+         "enum e { a = alignof(int (*)[3]) };",
+         "E_UNSUPPORTED", "unsupported alignof type form"),
+        ("alignof_c23_typedef_function_pointer",
+         "typedef int (*cb_t)(int); enum e { a = alignof(cb_t) };",
+         "E_UNSUPPORTED", "unsupported alignof type form"),
+        ("alignof_c23_restrict_qualifier",
+         "enum e { a = alignof(restrict int) };",
+         "E_UNSUPPORTED", "qualifier 'restrict' is not supported"),
+        ("alignof_c23_pointer_restrict_qualifier",
+         "enum e { a = alignof(int *restrict) };",
+         "E_UNSUPPORTED", "pointer qualifier 'restrict' is not supported"),
+        ("alignof_c23_long_double",
+         "enum e { a = alignof(long double) };",
+         "E_UNSUPPORTED", "long double is not supported"),
+        ("alignof_c23_invalid_scalar_combo",
+         "enum e { a = alignof(int char) };",
+         "E_TYPE_INVALID", "invalid C type specifier combination"),
+        ("alignof_c23_zero_array",
+         "enum e { a = alignof(int[0]) };",
+         "E_UNSUPPORTED", "zero-length array types are not supported"),
+        ("alignof_c23_negative_array",
+         "enum e { a = alignof(int[-1]) };",
+         "E_UNSUPPORTED",
+         "array length must be a positive integer constant in bindgen"),
+        ("alignof_c23_incomplete_array",
+         "enum e { a = alignof(int[]) };",
+         "E_UNSUPPORTED",
+         "incomplete array type cannot be used with alignof"),
+        ("alignof_c23_overflow_array",
+         "enum e { a = alignof(int[4611686018427387904]) };",
+         "E_TYPE_INVALID", "alignof type size overflows"),
+        ("alignof_c23_unknown_ident_prefix",
+         "enum e { a = alignof_foo };",
+         "E_TYPE_INVALID",
+         "unknown enum constant 'alignof_foo' in constant expression"),
+        ("static_assert_alignof_c23_mismatch",
+         "_Static_assert(alignof(int) == 8, \"bad align\");",
+         "E_TYPE_INVALID",
+         "static assertion failed in bindgen constant expression: "
+         "bad align"),
         ("cond_elif_sizeof",
          "#if 0\n#elif sizeof(int) == 4\n#endif\nint f(void);",
          "E_UNSUPPORTED", "sizeof is not supported"),
@@ -7714,6 +8153,16 @@ def expect_rejections():
          "#define ALIGN_M _Alignof(int)\n#if ALIGN_M\n#endif\n"
          "int f(void);",
          "E_UNSUPPORTED", "_Alignof is not supported"),
+        ("cond_if_alignof_c23",
+         "#if alignof(int) == 4\n#endif\nint f(void);",
+         "E_UNSUPPORTED", "alignof is not supported"),
+        ("cond_elif_alignof_c23",
+         "#if 0\n#elif alignof(int) == 4\n#endif\nint f(void);",
+         "E_UNSUPPORTED", "alignof is not supported"),
+        ("cond_if_macro_body_alignof_c23",
+         "#define ALIGN_M alignof(int)\n#if ALIGN_M\n#endif\n"
+         "int f(void);",
+         "E_UNSUPPORTED", "alignof is not supported"),
         ("cond_if_cast", "#if (int)3\n#endif\nint f(void);",
          "E_UNSUPPORTED", "casts are not supported"),
         ("cond_if_cast_alias", "#if (uint32_t)3\n#endif\nint f(void);",
@@ -8019,6 +8468,7 @@ try:
     expect_function_like_macros()
     expect_sizeof()
     expect_alignof()
+    expect_alignof_c23()
     expect_casts()
     expect_conditionals()
     expect_error_warning_directives()

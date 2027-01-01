@@ -92,18 +92,24 @@ typedef struct anl_bindgen_options {
  * with `E_UNSUPPORTED` (`function-like macro 'NAME' is not supported in
  * bindgen constant expressions`). `sizeof(TYPE)` is evaluated only in
  * enum/array constant expressions on the baseline x86-64 SysV target (not in
- * conditionals). `_Alignof(TYPE)` is evaluated in the same enum/array/macro-
- * body and file-scope or struct/union member-list
- * `_Static_assert`/`static_assert` constant expressions
- * on the baseline target only: it accepts scalar keywords/aliases/typedefs,
- * complete named struct/union/enum tags or typedefs, arbitrary-depth
- * pointers, and fixed/multidimensional arrays and yields an unsigned 64-bit
- * alignment value; expressions, `void`, unknown/incomplete/opaque types,
- * function types/function pointers/pointer-to-array abstract declarators,
- * `restrict`, non-positive or overflowing array lengths, and non-baseline
- * targets are rejected, and `_Alignof` inside `#if`/`#elif` (including macro
- * bodies expanded there) is `E_UNSUPPORTED` (`_Alignof is not supported in
- * bindgen constant expressions`). Integer casts `(TYPE) expr` to integer scalar keywords,
+ * conditionals). `_Alignof(TYPE)` and the C23 `alignof(TYPE)` spelling are
+ * exact aliases evaluated in the same enum/array/macro-body and file-scope or
+ * struct/union member-list `_Static_assert`/`static_assert` constant
+ * expressions on the baseline target only: they accept scalar
+ * keywords/aliases/typedefs, complete named struct/union/enum tags or
+ * typedefs, arbitrary-depth pointers, and fixed/multidimensional arrays and
+ * yield an unsigned 64-bit alignment value; expressions, `void`,
+ * unknown/incomplete/opaque types, function types/function pointers/
+ * pointer-to-array abstract declarators, `restrict`, non-positive or
+ * overflowing array lengths, and non-baseline targets are rejected, and every
+ * alignment diagnostic uses the source spelling (`_Alignof` or `alignof`).
+ * Both spellings inside `#if`/`#elif` (including macro bodies expanded there)
+ * are `E_UNSUPPORTED` (`_Alignof is not supported in bindgen constant
+ * expressions` or `alignof is not supported in bindgen constant
+ * expressions`). `alignof` is recognized only inside the constant-expression
+ * evaluator, so declarations still treat it as an ordinary identifier (for
+ * example `int alignof(void);` binds as a normal function, and `alignof_foo`
+ * never matches the alignment operator). Integer casts `(TYPE) expr` to integer scalar keywords,
  * built-in integer aliases/integer-scalar typedefs, and complete enum types
  * are evaluated in the same enum/array/macro-body contexts on the baseline
  * target: the 64-bit two's-complement value is truncated to the target width
@@ -119,12 +125,12 @@ typedef struct anl_bindgen_options {
  * nothing into `.anlbind`: the condition is evaluated with the same bounded
  * integer constant-expression evaluator used for enum values and array
  * lengths at the declaration's source position (so `sizeof`, `_Alignof`,
- * integer casts, active object-like integer macros and previously declared
+ * `alignof`, integer casts, active object-like integer macros and previously declared
  * enum constants are visible, while forward/unknown references and UB are
  * stable diagnostics; conditions inside `#if 0` are skipped). Member-list
  * assertions may appear before/between/after fields and multiple times, are
  * evaluated while the containing aggregate is still incomplete (so `sizeof`
- * or `_Alignof` of the not-yet-complete containing struct/union fails with
+ * or `_Alignof`/`alignof` of the not-yet-complete containing struct/union fails with
  * the existing incomplete-type diagnostics), and produce no field and no
  * effect on layout, offsets or `layout-check` output. The optional message
  * must be one or more adjacent plain `"..."` string literals (escapes are

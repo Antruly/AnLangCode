@@ -11,6 +11,38 @@ conventional commit subjects.
 
 ### Added
 
+- Support the C23 `alignof(TYPE)` spelling as an exact alias of
+  `_Alignof(TYPE)` in offline bindgen constant expressions
+  (`src/ffi/bindgen.c`, `include/anlangc/bindgen.h`,
+  `tests/bindgen_smoke.py`, `tests/docs_drift_smoke.py`, `docs/C_FFI.md`,
+  `docs/ANLBIND_FORMAT.md`, `docs/AI_TOOLING.md`,
+  `docs/LANGUAGE_COMPLETION.md`, `BACKLOG_AUDIT.md`, `.claude/skills`,
+  `make bindgen-test` / `BINDGEN_OK`). `alignof` is recognized in the same
+  contexts as `_Alignof` (enum member initializers, fixed array lengths,
+  object-like macro bodies evaluated there, file-scope and struct/union
+  member-list `_Static_assert`/`static_assert` conditions) with the same
+  baseline x86-64 SysV requirement, supported/rejected type forms and
+  unsigned 64-bit alignment semantics; every diagnostic reflects the source
+  spelling (`alignof requires the baseline x86-64 SysV target`,
+  `alignof is not supported in bindgen constant expressions`,
+  `alignof requires a parenthesized type name in bindgen constant
+  expressions`, `alignof of expressions is not supported in bindgen constant
+  expressions`, `invalid application of alignof to void type`,
+  `unsupported alignof type form in bindgen`, etc.), including rejection in
+  `#if`/`#elif` and macro bodies expanded there. `alignof` remains an
+  ordinary C identifier outside constant-expression evaluation, so
+  declarations such as `int alignof(void);` or `extern int alignof;` still
+  bind normally and `alignof_foo` is never treated as `alignof`.
+  `tests/bindgen_smoke.py` adds positives across enum/array/macro/assertion
+  contexts (scalars, typedefs, pointers, named struct/union/enum, arrays,
+  qualified forms, mixed spellings, expressions, real clang `-std=c23`
+  library dynamic/static two-backend parity), byte-identical `_Alignof` vs
+  `alignof` and alignof-free headers, declaration identifier coverage, and
+  negatives (`#if`/`#elif`, expression operands, missing parentheses, empty
+  parens, `void`, unknown/incomplete/opaque types, function/function
+  pointer/pointer-to-array forms, `restrict`, non-baseline target, trailing
+  tokens, `alignof_foo`).
+
 - Support `_Static_assert`/`static_assert` declarations inside struct/union
   member lists in offline bindgen (`src/ffi/bindgen.c`,
   `include/anlangc/bindgen.h`, `tests/bindgen_smoke.py`, `docs/C_FFI.md`,

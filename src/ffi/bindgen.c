@@ -4578,16 +4578,18 @@ static bool bg_cexpr_typeop_layout(bg_cexpr_ctx *ctx, const bg_type *type,
                        "unsupported %s type form in bindgen", op);
 }
 
-/* Parses `sizeof ( TYPE )` or `_Alignof ( TYPE )` with a bounded C type-name
- * subset. Only valid in integer constant expressions outside conditional
- * directives; the type grammar mirrors bg_parse_type_spec_impl/
- * bg_parse_declarator for scalars, typedefs, complete named tags, pointers
- * and fixed arrays while rejecting expressions, abstract declarator forms,
- * void, incomplete types and overflow. sizeof yields the type size; _Alignof
- * yields the type alignment while validating the same type and array sizes. */
+/* Parses `sizeof ( TYPE )`, `_Alignof ( TYPE )` or C23 `alignof ( TYPE )`
+ * with a bounded C type-name subset. Only valid in integer constant
+ * expressions outside conditional directives; the type grammar mirrors
+ * bg_parse_type_spec_impl/bg_parse_declarator for scalars, typedefs, complete
+ * named tags, pointers and fixed arrays while rejecting expressions, abstract
+ * declarator forms, void, incomplete types and overflow. `op` is the source
+ * spelling and is used in every diagnostic so C11 `_Alignof` and C23
+ * `alignof` report the token that was written. sizeof yields the type size;
+ * both alignment spellings yield the type alignment while validating the same
+ * type and array sizes. */
 static bool bg_cexpr_parse_typeop(bg_cexpr_ctx *ctx, bg_cval *out,
-                                  bool alignof_op) {
-  const char *op = alignof_op ? "_Alignof" : "sizeof";
+                                  const char *op, bool alignof_op) {
   bg_parser *p = ctx->p;
   const size_t op_start = ctx->tok.start;
   const size_t op_end = ctx->tok.end;
@@ -5691,15 +5693,18 @@ static bool bg_cexpr_parse_primary(bg_cexpr_ctx *ctx, bg_cval *out) {
                                "sizeof is not supported in bindgen constant "
                                "expressions");
         }
-        return bg_cexpr_parse_typeop(ctx, out, false);
+        return bg_cexpr_parse_typeop(ctx, out, "sizeof", false);
       }
-      if (bg_cexpr_tok_is_name(tok, "_Alignof")) {
+      if (bg_cexpr_tok_is_name(tok, "_Alignof") ||
+          bg_cexpr_tok_is_name(tok, "alignof")) {
+        const char *spelling =
+            bg_cexpr_tok_is_name(tok, "alignof") ? "alignof" : "_Alignof";
         if (ctx->pp_if) {
           return bg_cexpr_fail(ctx, tok->start, tok->end, ANL_DIAG_UNSUPPORTED,
-                               "_Alignof is not supported in bindgen constant "
-                               "expressions");
+                               "%s is not supported in bindgen constant "
+                               "expressions", spelling);
         }
-        return bg_cexpr_parse_typeop(ctx, out, true);
+        return bg_cexpr_parse_typeop(ctx, out, spelling, true);
       }
       if (ctx->pp_if && bg_cexpr_tok_is_name(tok, "defined")) {
         if (!bg_cexpr_lex(ctx)) {
