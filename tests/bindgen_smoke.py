@@ -13,7 +13,11 @@ structs and unions, typedef-const and pointer-const mutability, multiple
 declarators, tentative declarations and opaque-pointer globals), quoted local
 `#include "..."` resolution (nested/subdirectory/relative and system includes,
 include-once cycles, depth/size limits, malformed/absolute/missing include
-diagnostics, included-file locations), aggregate/typedef/global headers
+diagnostics, included-file locations), explicit `--include-dir`/`-I`
+angle-bracket `#include <...>` search (ordered dirs/shadowing/fallback,
+nested angle and quoted-in-angle resolution, shared include-once, conditional
+gating, depth/size/absolute/unreadable diagnostics, real clang library
+dynamic/static parity), aggregate/typedef/global headers
 compiled by clang and consumed through
 `ffi-check`/`ffi-run`/`ffi-emit-llvm` (dynamic and static archive links,
 interpreter/native parity), tampered `.anlbind` contract/ABI/layout/symbol/
@@ -2688,6 +2692,559 @@ def expect_local_includes():
     NEG_COUNT += 1
 
 
+def expect_angle_includes():
+    global CHECK_COUNT, NEG_COUNT
+    root = TMP / "angle"
+    inc_a = root / "inc_a"
+    inc_b = root / "inc_b"
+    inc_c = root / "inc_c"
+    for d in (inc_a, inc_b, inc_c):
+        d.mkdir(parents=True, exist_ok=True)
+    (inc_a / "sub").mkdir()
+
+    # 1. Angle-bracket include resolved from an explicit include directory via
+    # all four CLI spellings, matching the flattened header byte-for-byte.
+    (inc_a / "dep.h").write_text(
+        "typedef struct angle_pair {\n"
+        "  int a;\n"
+        "  int b;\n"
+        "} angle_pair;\n"
+        "int angle_dep(angle_pair p);\n"
+        "extern int angle_counter;\n")
+    spell_h = root / "spell.h"
+    spell_h.write_text(
+        "#include <dep.h>\n"
+        "int angle_top(void);\n")
+    flat_h = root / "spell_flat.h"
+    flat_h.write_text(
+        "typedef struct angle_pair {\n"
+        "  int a;\n"
+        "  int b;\n"
+        "} angle_pair;\n"
+        "int angle_dep(angle_pair p);\n"
+        "extern int angle_counter;\n"
+        "int angle_top(void);\n")
+    flat_p = bindgen(flat_h, None, binding_id="example.angle")
+    if flat_p.returncode != 0:
+        fail("bindgen angle flattened reference", flat_p)
+    spell_variants = [
+        ("--include-dir sep", ["--include-dir", str(inc_a)]),
+        ("--include-dir=", [f"--include-dir={inc_a}"]),
+        ("-I sep", ["-I", str(inc_a)]),
+        ("-I attached", [f"-I{inc_a}"]),
+    ]
+    for label, extra in spell_variants:
+        p = bindgen(spell_h, None, binding_id="example.angle", extra=extra)
+        if p.returncode != 0:
+            fail(f"bindgen angle include {label}", p)
+        if p.stdout != flat_p.stdout:
+            fail(f"angle include {label} differs from flattened header",
+                 extra=p.stdout.decode("utf-8", "replace"))
+        text = p.stdout.decode()
+        for needle in ("(fn angle_dep", "(type struct angle_pair",
+                       "(fn angle_top", "(global angle_counter"):
+            if needle not in text:
+                fail(f"angle include {label} missing {needle!r}", extra=text)
+    CHECK_COUNT += 1
+
+    # 2. First include directory shadows later directories; ordering controls
+    # which same-named header wins.
+    (inc_a / "shadow.h").write_text("int shadow_from_a(void);\n")
+    (inc_b / "shadow.h").write_text("int shadow_from_b(void);\n")
+    shadow_h = root / "shadow_main.h"
+    shadow_h.write_text("#include <shadow.h>\nint shadow_top(void);\n")
+    ps1 = bindgen(shadow_h, None, binding_id="example.shadow",
+                  extra=["--include-dir", str(inc_a),
+                         "--include-dir", str(inc_b)])
+    if ps1.returncode != 0:
+        fail("bindgen angle include first-dir shadowing", ps1)
+    s1 = ps1.stdout.decode()
+    if "(fn shadow_from_a" not in s1 or "shadow_from_b" in s1:
+        fail("first include dir did not shadow second include dir", extra=s1)
+    ps2 = bindgen(shadow_h, None, binding_id="example.shadow",
+                  extra=["-I", str(inc_b), "-I", str(inc_a)])
+    if ps2.returncode != 0:
+        fail("bindgen angle include reversed dir order", ps2)
+    s2 = ps2.stdout.decode()
+    if "(fn shadow_from_b" not in s2 or "shadow_from_a" in s2:
+        fail("reversed include dir order did not pick second header",
+             extra=s2)
+    CHECK_COUNT += 1
+
+    # 3. Multiple include directories are searched in order for different
+    # headers, including subdirectories and `..` components.
+    (inc_b / "only_b.h").write_text("int only_b_fn(void);\n")
+    (inc_a / "up_dep.h").write_text("int up_dep_fn(void);\n")
+    multi_h = root / "multi.h"
+    multi_h.write_text(
+        "#include <dep.h>\n"
+        "#include <only_b.h>\n"
+        "#include <up_dep.h>\n"
+        "#include <sub/../up_dep.h>\n"
+        "#include <missing_angle_header.h>\n"
+        "int multi_top(angle_pair p);\n")
+    pm = bindgen(multi_h, None, binding_id="example.multi",
+                 extra=["--include-dir", str(inc_a),
+                        "--include-dir", str(inc_b)])
+    if pm.returncode != 0:
+        fail("bindgen angle include multi-dir fallback", pm)
+    if pm.stderr:
+        fail("missing angle include emitted diagnostic with dirs", pm)
+    mt = pm.stdout.decode()
+    for needle in ("(fn angle_dep", "(fn only_b_fn", "(fn up_dep_fn",
+                   "(fn multi_top", "(type struct angle_pair"):
+        if needle not in mt:
+            fail(f"multi-dir angle include missing {needle!r}", extra=mt)
+    if mt.count("(fn up_dep_fn") != 1:
+        fail("angle include with .. duplicated declaration", extra=mt)
+    CHECK_COUNT += 1
+
+    # 4. Nested angle-bracket includes search the same include directories.
+    (inc_a / "nest_a.h").write_text(
+        "#include <nest_b.h>\n"
+        "int nest_a_fn(void);\n")
+    (inc_b / "nest_b.h").write_text(
+        "#include <nest_c.h>\n"
+        "int nest_b_fn(void);\n")
+    (inc_c / "nest_c.h").write_text("int nest_c_fn(void);\n")
+    nest_h = root / "nest_main.h"
+    nest_h.write_text("#include <nest_a.h>\nint nest_top(void);\n")
+    pn = bindgen(nest_h, None, binding_id="example.nest",
+                 extra=["--include-dir", str(inc_a),
+                        "--include-dir", str(inc_b),
+                        "--include-dir", str(inc_c)])
+    if pn.returncode != 0:
+        fail("bindgen nested angle includes across dirs", pn)
+    nt = pn.stdout.decode()
+    for needle in ("(fn nest_a_fn", "(fn nest_b_fn", "(fn nest_c_fn",
+                   "(fn nest_top"):
+        if needle not in nt:
+            fail(f"nested angle include missing {needle!r}", extra=nt)
+    CHECK_COUNT += 1
+
+    # 5. A quoted include inside an angle-included file resolves relative to
+    # the included file's own directory.
+    (inc_a / "sub" / "q_local.h").write_text("int q_local_fn(void);\n")
+    (inc_a / "sub" / "angle_q.h").write_text(
+        '#include "q_local.h"\n'
+        "int angle_q_fn(void);\n")
+    q_h = root / "q_main.h"
+    q_h.write_text("#include <sub/angle_q.h>\nint q_top(void);\n")
+    pq = bindgen(q_h, None, binding_id="example.qangle",
+                 extra=["--include-dir", str(inc_a)])
+    if pq.returncode != 0:
+        fail("bindgen quoted include inside angle include", pq)
+    qt = pq.stdout.decode()
+    for needle in ("(fn q_local_fn", "(fn angle_q_fn", "(fn q_top"):
+        if needle not in qt:
+            fail(f"quoted-in-angle include missing {needle!r}", extra=qt)
+    CHECK_COUNT += 1
+
+    # 6. Include-once is shared between quoted and angle includes by canonical
+    # realpath, in either order.
+    once_home = root / "once_home"
+    once_home.mkdir()
+    (once_home / "once_shared.h").write_text("int once_fn(void);\n")
+    qa_h = once_home / "quoted_then_angle.h"
+    qa_h.write_text(
+        '#include "once_shared.h"\n'
+        "#include <once_shared.h>\n"
+        "int once_qa_fn(void);\n")
+    pqa = bindgen(qa_h, None, binding_id="example.onceqa",
+                  extra=["--include-dir", str(once_home)])
+    if pqa.returncode != 0:
+        fail("bindgen include-once quoted then angle", pqa)
+    qa_text = pqa.stdout.decode()
+    if qa_text.count("(fn once_fn") != 1:
+        fail("quoted+angle include-once duplicated declaration",
+             extra=qa_text)
+    aq_h = once_home / "angle_then_quoted.h"
+    aq_h.write_text(
+        "#include <once_shared.h>\n"
+        '#include "once_shared.h"\n'
+        "int once_aq_fn(void);\n")
+    paq = bindgen(aq_h, None, binding_id="example.onceaq",
+                  extra=["--include-dir", str(once_home)])
+    if paq.returncode != 0:
+        fail("bindgen include-once angle then quoted", paq)
+    aq_text = paq.stdout.decode()
+    if aq_text.count("(fn once_fn") != 1:
+        fail("angle+quoted include-once duplicated declaration",
+             extra=aq_text)
+    CHECK_COUNT += 1
+
+    # 7. Conditionals gate angle includes with include dirs: `#if 0` skips the
+    # include entirely (missing header produces no IO diagnostic and does not
+    # consume include-once), while `#if 1` expands it.
+    cond_h = root / "cond_main.h"
+    cond_h.write_text(
+        "#if 0\n"
+        "#include <missing_in_if0.h>\n"
+        "#include <dep.h>\n"
+        "int angle_if0_use(angle_pair p);\n"
+        "#endif\n"
+        "#if 1\n"
+        "#include <dep.h>\n"
+        "#endif\n"
+        "int angle_if1_use(angle_pair p);\n")
+    pcond = bindgen(cond_h, None, binding_id="example.anglecond",
+                    extra=["--include-dir", str(inc_a)])
+    if pcond.returncode != 0:
+        fail("bindgen angle include conditional gating", pcond)
+    if pcond.stderr:
+        fail("angle include conditional emitted diagnostic", pcond)
+    ct = pcond.stdout.decode()
+    for expected in ("(fn angle_dep", "(fn angle_if1_use",
+                     "(type struct angle_pair"):
+        if expected not in ct:
+            fail(f"angle include conditional missing {expected!r}",
+                 extra=ct)
+    if "angle_if0_use" in ct:
+        fail("angle include in #if 0 was expanded", extra=ct)
+    CHECK_COUNT += 1
+
+    # 8. Missing angle includes stay silently skipped with include dirs, and
+    # headers without angle includes or without --include-dir stay
+    # byte-identical.
+    miss_h = root / "missing_main.h"
+    miss_h.write_text(
+        "#include <no_such_angle_header.h>\n"
+        "int missing_top(void);\n")
+    pmiss = bindgen(miss_h, None, binding_id="example.anglemiss",
+                    extra=["--include-dir", str(inc_a),
+                           "--include-dir", str(inc_b)])
+    if pmiss.returncode != 0 or pmiss.stderr:
+        fail("bindgen missing angle include with dirs", pmiss)
+    miss_text = pmiss.stdout.decode()
+    if "(fn missing_top" not in miss_text or "angle_dep" in miss_text:
+        fail("missing angle include resolution mismatch", extra=miss_text)
+    CHECK_COUNT += 1
+
+    noangle_h = root / "noangle.h"
+    noangle_h.write_text(
+        '#include "noangle_local.h"\n'
+        "typedef int noangle_t;\n"
+        "noangle_t noangle_fn(void);\n")
+    (root / "noangle_local.h").write_text("int noangle_local_fn(void);\n")
+    pna0 = bindgen(noangle_h, None, binding_id="example.noangle")
+    pna1 = bindgen(noangle_h, None, binding_id="example.noangle",
+                   extra=["--include-dir", str(inc_a)])
+    if pna0.returncode != 0 or pna1.returncode != 0:
+        fail("bindgen no-angle header stability", pna0)
+    if pna0.stdout != pna1.stdout:
+        fail("--include-dir changed output for header without angle includes",
+             extra=pna1.stdout.decode("utf-8", "replace"))
+    CHECK_COUNT += 1
+
+    # Without --include-dir, angle includes stay skipped even when a matching
+    # header exists on disk in the include directory.
+    ps0 = bindgen(spell_h, None, binding_id="example.angle")
+    if ps0.returncode != 0:
+        fail("bindgen angle include without dirs", ps0)
+    s0 = ps0.stdout.decode()
+    if "(fn angle_top" not in s0 or "angle_dep" in s0:
+        fail("angle include resolved without --include-dir", extra=s0)
+    CHECK_COUNT += 1
+
+    # 9. Real clang-compiled C library whose header uses angle-bracket
+    # includes with clang `-I dir` vs bindgen `--include-dir dir`, dynamic and
+    # static two-backend parity and runtime values.
+    lib_inc1 = root / "lib_inc1"
+    lib_inc2 = root / "lib_inc2"
+    lib_root = root / "lib_root"
+    (lib_inc1 / "sub").mkdir(parents=True)
+    lib_inc2.mkdir()
+    lib_root.mkdir()
+    (lib_inc1 / "alib_dep.h").write_text(
+        "typedef struct angle_lib_pair {\n"
+        "  int x;\n"
+        "  int y;\n"
+        "} angle_lib_pair;\n"
+        "int angle_lib_sum(angle_lib_pair p);\n"
+        "extern int angle_lib_counter;\n")
+    (lib_inc2 / "alib_extra.h").write_text(
+        "int angle_lib_bump(int delta);\n")
+    (lib_inc1 / "sub" / "alib_local.h").write_text(
+        "int angle_lib_local_impl(int v);\n")
+    (lib_inc1 / "sub" / "alib_nested.h").write_text(
+        '#include "alib_local.h"\n'
+        "int angle_lib_nested(int v);\n")
+    api_h = lib_root / "alib_api.h"
+    api_h.write_text(
+        "#include <alib_dep.h>\n"
+        "#include <alib_extra.h>\n"
+        "#include <sub/alib_nested.h>\n"
+        "int angle_lib_api_version(void);\n")
+    lib_src = root / "alib.c"
+    lib_src.write_text(
+        '#include "alib_api.h"\n'
+        "int angle_lib_counter = 10;\n"
+        "int angle_lib_sum(angle_lib_pair p) { return p.x + p.y; }\n"
+        "int angle_lib_bump(int delta) {\n"
+        "  angle_lib_counter += delta;\n"
+        "  return angle_lib_counter;\n"
+        "}\n"
+        "int angle_lib_local_impl(int v) { return v + 1; }\n"
+        "int angle_lib_nested(int v) {\n"
+        "  return angle_lib_local_impl(v) * 2;\n"
+        "}\n"
+        "int angle_lib_api_version(void) { return 3; }\n")
+    lib = TMP / "libanglelib.so"
+    cc = run([CLANG, "-shared", "-fPIC", "-std=c23",
+              "-I", lib_root, "-I", lib_inc1, "-I", lib_inc2,
+              lib_src, "-o", lib])
+    if cc.returncode != 0:
+        fail("compile angle include C library", cc)
+    obj = root / "alib.o"
+    cc_obj = run([CLANG, "-c", "-O2", "-fPIC", "-std=c23",
+                  "-I", lib_root, "-I", lib_inc1, "-I", lib_inc2,
+                  lib_src, "-o", obj])
+    if cc_obj.returncode != 0:
+        fail("compile angle include static C object", cc_obj)
+    static_lib = TMP / "libanglelib.a"
+    ar = run([AR, "rcs", static_lib, obj])
+    if ar.returncode != 0:
+        fail("archive angle include C library", ar)
+
+    binding = TMP / "anglelib.anlbind"
+    pa = bindgen(api_h, binding, link_name="anglelib",
+                 runtime_name=str(lib), binding_id="example.anglelib",
+                 extra=["--include-dir", str(lib_inc1),
+                        "--include-dir", str(lib_inc2)])
+    if pa.returncode != 0:
+        fail("bindgen angle include real header", pa)
+    atext = binding.read_text()
+    for needle in ("(type struct angle_lib_pair",
+                   "(fn angle_lib_sum", "(fn angle_lib_bump",
+                   "(fn angle_lib_nested", "(fn angle_lib_local_impl",
+                   "(fn angle_lib_api_version", "(global angle_lib_counter"):
+        if needle not in atext:
+            fail(f"angle include binding missing {needle!r}", extra=atext)
+
+    app = root / "angle_app.anl"
+    app.write_text('''(anl 1 (module angle.lib.app)
+  (fn main (params) (ret i32) (effects io alloc abort task)
+    (println (unsafe (call.extern example.anglelib angle_lib_sum
+      (ffi.make example.anglelib angle_lib_pair
+        (field x (const i32 3)) (field y (const i32 4))))))
+    (println (unsafe (call.extern example.anglelib angle_lib_nested
+      (const i32 5))))
+    (println (unsafe (extern.global.get example.anglelib angle_lib_counter)))
+    (println (unsafe (call.extern example.anglelib angle_lib_bump
+      (const i32 6))))
+    (println (unsafe (call.extern example.anglelib angle_lib_bump
+      (const i32 2))))
+    (println (unsafe (call.extern example.anglelib angle_lib_api_version)))
+    (return (const i32 0))))
+''')
+    expected = b"7\n12\n10\n16\n18\n3\n"
+    chk = run([ANLANG, "ffi-check", ABI, binding, app])
+    if chk.returncode != 0 or b"ffi check ok:" not in chk.stdout:
+        fail("ffi-check angle include binding", chk)
+    ir = run([ANLANG, "ffi-run", ABI, binding, app])
+    if ir.returncode != 0 or ir.stderr or ir.stdout != expected + b"0\n":
+        fail("ffi-run angle include binding mismatch", proc=ir,
+             extra=f"stdout={ir.stdout!r} expected={expected + b'0' + bytes([10])!r}")
+    ll = root / "angle_app.ll"
+    em = run([ANLANG, "ffi-emit-llvm", ABI, binding, app, ll])
+    if em.returncode != 0 or em.stderr or not ll.exists():
+        fail("ffi-emit-llvm angle include binding", em)
+    exe = root / "angle_app.bin"
+    cc = run([CLANG, "-O2", ll, "-o", exe, f"-L{TMP}", "-langlelib",
+              f"-Wl,-rpath,{TMP}", "-lm", "-ldl"])
+    if cc.returncode != 0 or cc.stderr:
+        fail("clang link angle include binding IR", cc)
+    rn = subprocess.run([str(exe)], cwd=str(ROOT), env=clean_env(),
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        timeout=60)
+    if rn.returncode != 0 or rn.stderr or rn.stdout != expected:
+        fail("native angle include binding mismatch",
+             extra=f"stdout={rn.stdout!r} expected={expected!r}")
+    static_exe = root / "angle_app_static.bin"
+    cc_s = run([CLANG, "-O2", ll, static_lib, "-o", static_exe, "-lm",
+                "-ldl"])
+    if cc_s.returncode != 0 or cc_s.stderr:
+        fail("clang static link angle include binding IR", cc_s)
+    rns = subprocess.run([str(static_exe)], cwd=str(ROOT), env=clean_env(),
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         timeout=60)
+    if rns.returncode != 0 or rns.stderr or rns.stdout != expected:
+        fail("native static angle include binding mismatch",
+             extra=f"stdout={rns.stdout!r} expected={expected!r}")
+    CHECK_COUNT += 2
+
+    # Negatives.
+    negdir = root / "neg"
+    negdir.mkdir()
+
+    def angle_reject(label, header_text, code, needle, extra=()):
+        hpath = negdir / f"{label}.h"
+        hpath.write_text(header_text)
+        out = negdir / f"{label}.anlbind"
+        r = bindgen(hpath, out, binding_id="example.angleneg",
+                    extra=extra)
+        if r.returncode != 1:
+            fail(f"bindgen angle include negative {label}: expected exit 1",
+                 r)
+        err = r.stderr.decode("utf-8", "replace")
+        if code not in err or needle not in err:
+            fail(f"bindgen angle include negative {label}: missing "
+                 f"{code}/{needle}", extra=err, proc=r)
+        if out.exists():
+            fail(f"bindgen angle include negative {label}: wrote output")
+        return err
+
+    for label, name in [
+        ("abs_slash", "/etc/passwd"),
+        ("abs_backslash", "\\etc\\passwd"),
+        ("abs_drive", "C:/windows/win.h"),
+    ]:
+        angle_reject(label, f"#include <{name}>\nint f(void);\n",
+                     "E_UNSUPPORTED",
+                     f"absolute angle-bracket include path '{name}'",
+                     extra=["--include-dir", str(inc_a)])
+        NEG_COUNT += 1
+
+    for label, text, needle in [
+        ("empty_angle", "#include <>\nint f(void);\n",
+         "empty angle-bracket include path"),
+        ("unterminated_angle_dir", "#include <dep.h\nint f(void);\n",
+         "unterminated angle-bracket include"),
+        ("trailing_angle_dir", "#include <dep.h> trailing\nint f(void);\n",
+         "unexpected tokens after #include"),
+        ("control_angle_dir", "#include <bad\x01name.h>\nint f(void);\n",
+         "invalid character in angle-bracket include path"),
+    ]:
+        angle_reject(label, text, "FORMAT", needle,
+                     extra=["--include-dir", str(inc_a)])
+        NEG_COUNT += 1
+
+    # Diagnostics inside an angle-included file keep the found file path
+    # prefix and the top-level include line anchor.
+    (inc_a / "angle_bad.h").write_text("int BadAngle(void);\n")
+    err = angle_reject("bad_in_angle",
+                       "int before_bad(void);\n"
+                       "#include <angle_bad.h>\n"
+                       "int after_bad(void);\n",
+                       "E_FFI_ABI", "lowercase identifier",
+                       extra=["--include-dir", str(inc_a)])
+    if "angle_bad.h:1:5:" not in err or "at 2:1:" not in err:
+        fail("angle include diagnostic missing file:line:column/anchor",
+             extra=err)
+    NEG_COUNT += 1
+
+    # Nesting limit through angle includes: depth 32 accepted, 33 rejected.
+    def write_angle_chain(dir_path, count, final_decl):
+        dir_path.mkdir(parents=True, exist_ok=True)
+        for idx in range(count):
+            if idx + 1 < count:
+                body = f"#include <ad{idx + 1}.h>\n"
+            else:
+                body = final_decl + "\n"
+            (dir_path / f"ad{idx}.h").write_text(body)
+
+    deep_ok_inc = root / "angle_deep_ok_inc"
+    write_angle_chain(deep_ok_inc, 32, "int angle_deep_ok_fn(void);")
+    deep_ok_main = root / "angle_deep_ok_main.h"
+    deep_ok_main.write_text("#include <ad0.h>\n")
+    pdeep = bindgen(deep_ok_main, None, binding_id="example.angledeep",
+                    extra=["--include-dir", str(deep_ok_inc)])
+    if pdeep.returncode != 0:
+        fail("bindgen angle include depth 32", pdeep)
+    if "(fn angle_deep_ok_fn" not in pdeep.stdout.decode():
+        fail("angle include depth 32 missing leaf declaration",
+             proc=pdeep)
+    CHECK_COUNT += 1
+
+    deep_bad_inc = root / "angle_deep_bad_inc"
+    write_angle_chain(deep_bad_inc, 33, "int angle_deep_bad_fn(void);")
+    deep_bad_main = root / "angle_deep_bad_main.h"
+    deep_bad_main.write_text("#include <ad0.h>\n")
+    deep_bad_out = root / "angle_deep_bad.anlbind"
+    pbad = bindgen(deep_bad_main, deep_bad_out,
+                   binding_id="example.angledeepbad",
+                   extra=["--include-dir", str(deep_bad_inc)])
+    if pbad.returncode != 1:
+        fail("bindgen angle include depth 33: expected exit 1", pbad)
+    err = pbad.stderr.decode("utf-8", "replace")
+    if ("E_UNSUPPORTED" not in err or
+            "angle-bracket include nesting exceeds limit of 32" not in err):
+        fail("bindgen angle include depth 33: missing diagnostic", pbad)
+    if deep_bad_out.exists():
+        fail("bindgen angle include depth 33: wrote output on rejection")
+    NEG_COUNT += 1
+
+    # Total input size limit through angle includes.
+    big_inc = root / "angle_big_inc"
+    big_inc.mkdir()
+    (big_inc / "over_angle.h").write_text(
+        "/*" + ("x" * (16 * 1024 * 1024 + 64)) + "*/\n")
+    big_main = root / "angle_big_main.h"
+    big_main.write_text("#include <over_angle.h>\nint big_angle_fn(void);\n")
+    big_out = root / "angle_big.anlbind"
+    pbig = bindgen(big_main, big_out, binding_id="example.anglebig",
+                   extra=["--include-dir", str(big_inc)])
+    if pbig.returncode != 1:
+        fail("bindgen angle include total size limit: expected exit 1",
+             pbig)
+    err = pbig.stderr.decode("utf-8", "replace")
+    if "E_UNSUPPORTED" not in err or "input size exceeds limit" not in err:
+        fail("bindgen angle include total size limit: missing diagnostic",
+             pbig)
+    if big_out.exists():
+        fail("bindgen angle include total size limit: wrote output")
+    NEG_COUNT += 1
+
+    # Unreadable candidate path: a directory named like the header stops the
+    # search with a stable IO diagnostic (no silent skip or fallback).
+    io_inc = root / "angle_io_inc"
+    (io_inc / "bad_entry.h").mkdir(parents=True)
+    io_fallback = root / "angle_io_fallback"
+    io_fallback.mkdir()
+    (io_fallback / "bad_entry.h").write_text("int should_not_load(void);\n")
+    io_main = root / "angle_io_main.h"
+    io_main.write_text("#include <bad_entry.h>\nint io_top(void);\n")
+    io_out = root / "angle_io.anlbind"
+    pio = bindgen(io_main, io_out, binding_id="example.angleio",
+                  extra=["--include-dir", str(io_inc),
+                         "--include-dir", str(io_fallback)])
+    if pio.returncode != 1:
+        fail("bindgen angle include unreadable candidate: expected exit 1",
+             pio)
+    err = pio.stderr.decode("utf-8", "replace")
+    if ("IO [FFI]" not in err or
+            "cannot read angle-bracket include 'bad_entry.h'" not in err):
+        fail("bindgen angle include unreadable candidate: missing IO diag",
+             pio)
+    if io_out.exists():
+        fail("bindgen angle include unreadable candidate: wrote output")
+    NEG_COUNT += 1
+
+    # CLI usage errors for missing/empty include directory values.
+    cli_good = root / "cli_good.h"
+    cli_good.write_text("int cli_fn(void);\n")
+    base_args = [ANLANG, "bindgen", cli_good, "--id", "example.cli",
+                 "--target", "x86_64-unknown-linux-gnu",
+                 "--c-abi", "sysv-amd64-v1", "--runtime-name", "libcli.so"]
+    for label, extra, needle in [
+        ("include-dir missing", ["--include-dir"], "requires a value"),
+        ("include-dir empty eq", ["--include-dir="],
+         "requires a non-empty value"),
+        ("include-dir empty sep", ["--include-dir", ""],
+         "requires a non-empty value"),
+        ("-I missing", ["-I"], "requires a value"),
+        ("-I empty sep", ["-I", ""], "requires a non-empty value"),
+        ("unknown option", ["--bogus", "x"], "unknown bindgen option"),
+    ]:
+        p = run(base_args + extra)
+        if p.returncode != 2 or not p.stderr:
+            fail(f"bindgen angle CLI usage negative {label}", p)
+        if needle.encode() not in p.stderr:
+            fail(f"bindgen angle CLI usage negative {label}: missing "
+                 f"{needle!r}", p)
+        NEG_COUNT += 1
+
+
 def expect_constant_expressions():
     global CHECK_COUNT
     header = TMP / "cexpr.h"
@@ -5262,6 +5819,7 @@ try:
     expect_arrays_and_pointers()
     expect_globals()
     expect_local_includes()
+    expect_angle_includes()
     expect_constant_expressions()
     expect_integer_macros()
     expect_function_like_macros()

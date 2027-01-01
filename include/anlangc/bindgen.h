@@ -15,6 +15,10 @@ typedef struct anl_bindgen_options {
   const char *runtime_name;
   const char *link_name;   /* optional */
   const char *source_path; /* optional; base path for quoted #include lookup */
+  /* optional ordered search directories for angle-bracket #include <...>;
+   * NULL/0 skips all angle-bracket includes (the default). */
+  const char *const *include_dirs;
+  size_t include_dir_count;
 } anl_bindgen_options;
 
 /*
@@ -41,8 +45,15 @@ typedef struct anl_bindgen_options {
  * definitions are rejected with diagnostics. Quoted local `#include "..."`
  * directives are resolved relative to the including header (when
  * `source_path` is provided), expanded once per canonical file identity, and
- * inlined before parsing; system `#include <...>` directives are still
- * skipped without resolution. Header preprocessing also supports bounded
+ * inlined before parsing. Angle-bracket `#include <...>` directives are
+ * skipped without resolution by default; when `include_dirs`/
+ * `include_dir_count` are provided, each header name is searched in order
+ * under those directories (first existing readable regular file wins; missing
+ * names remain silently skipped; absolute names are rejected; unreadable
+ * candidates are `IO`), sharing the same include-once/depth/size limits and
+ * recursive resolution rules as quoted includes (nested quoted includes
+ * resolve relative to the found file, nested angle includes use the same
+ * `include_dirs`). Header preprocessing also supports bounded
  * conditional compilation (`#if`/`#ifdef`/`#ifndef`/`#elif`/`#elifdef`/
  * `#elifndef`/`#else`/`#endif` with `defined NAME`/`defined(NAME)`, undefined
  * identifiers yielding 0, and inactive branches skipped) and object-like

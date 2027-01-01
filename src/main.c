@@ -90,10 +90,15 @@ static void print_usage(FILE *stream) {
         "                 emit LLVM IR with FFI bindings\n"
         "  bindgen <header.h> --id <qname> --target <triple> --c-abi <profile>\n"
         "          --runtime-name <name> [--link-name <name>] [-o out.anlbind]\n"
+        "          [--include-dir DIR | -I DIR]...\n"
         "                 generate an .anlbind from a restricted C header\n"
         "                 (scalars, pointers, typedefs, struct/union/enum,\n"
         "                  fixed array fields, callbacks, external globals;\n"
-        "                  rejects variadics, bitfields and definitions)\n"
+        "                  quoted includes resolve relative to the including\n"
+        "                  header; angle includes search explicit --include-dir/\n"
+        "                  -I directories in order and stay skipped when not\n"
+        "                  found or when no directories are given; rejects\n"
+        "                  variadics, bitfields and definitions)\n"
         "  fmt <file> [out] | fmt -w <file>\n"
         "                 canonical S-expression formatting\n"
         "  summary <file> [symbol]\n"
@@ -10273,6 +10278,7 @@ static int bindgen_command(int argc, char **argv) {
   const char *c_abi = NULL;
   const char *runtime_name = NULL;
   const char *link_name = NULL;
+  size_t include_dir_count = 0;
   for (int i = 2; i < argc; ++i) {
     const char *arg = argv[i];
     if (strncmp(arg, "--id=", 5) == 0) {
@@ -10285,9 +10291,19 @@ static int bindgen_command(int argc, char **argv) {
       runtime_name = arg + 15;
     } else if (strncmp(arg, "--link-name=", 12) == 0) {
       link_name = arg + 12;
+    } else if (strncmp(arg, "--include-dir=", 14) == 0) {
+      if (arg[14] == '\0') {
+        fputs("anlangc: bindgen --include-dir requires a non-empty value\n",
+              stderr);
+        return 2;
+      }
+      include_dir_count += 1u;
+    } else if (strncmp(arg, "-I", 2) == 0 && arg[2] != '\0') {
+      include_dir_count += 1u;
     } else if (strcmp(arg, "-o") == 0 || strcmp(arg, "--id") == 0 ||
         strcmp(arg, "--target") == 0 || strcmp(arg, "--c-abi") == 0 ||
-        strcmp(arg, "--runtime-name") == 0 || strcmp(arg, "--link-name") == 0) {
+        strcmp(arg, "--runtime-name") == 0 || strcmp(arg, "--link-name") == 0 ||
+        strcmp(arg, "--include-dir") == 0 || strcmp(arg, "-I") == 0) {
       if (i + 1 >= argc) {
         fprintf(stderr, "anlangc: bindgen %s requires a value\n", arg);
         return 2;
@@ -10303,6 +10319,14 @@ static int bindgen_command(int argc, char **argv) {
         c_abi = value;
       } else if (strcmp(arg, "--runtime-name") == 0) {
         runtime_name = value;
+      } else if (strcmp(arg, "--include-dir") == 0 ||
+                 strcmp(arg, "-I") == 0) {
+        if (value[0] == '\0') {
+          fprintf(stderr,
+                  "anlangc: bindgen %s requires a non-empty value\n", arg);
+          return 2;
+        }
+        include_dir_count += 1u;
       } else {
         link_name = value;
       }
@@ -10336,6 +10360,33 @@ static int bindgen_command(int argc, char **argv) {
     anl_buf_free(&source);
     return 1;
   }
+  const char **include_dirs = NULL;
+  if (include_dir_count > 0u) {
+    include_dirs =
+        (const char **)malloc(include_dir_count * sizeof *include_dirs);
+    if (include_dirs == NULL) {
+      fputs("anlangc: out of memory\n", stderr);
+      anl_buf_free(&source);
+      return 1;
+    }
+    size_t idx = 0;
+    for (int i = 2; i < argc; ++i) {
+      const char *arg = argv[i];
+      if (strcmp(arg, "--include-dir") == 0 || strcmp(arg, "-I") == 0) {
+        include_dirs[idx++] = argv[++i];
+      } else if (strcmp(arg, "-o") == 0 || strcmp(arg, "--id") == 0 ||
+                 strcmp(arg, "--target") == 0 ||
+                 strcmp(arg, "--c-abi") == 0 ||
+                 strcmp(arg, "--runtime-name") == 0 ||
+                 strcmp(arg, "--link-name") == 0) {
+        i += 1;
+      } else if (strncmp(arg, "--include-dir=", 14) == 0) {
+        include_dirs[idx++] = arg + 14;
+      } else if (strncmp(arg, "-I", 2) == 0 && arg[2] != '\0') {
+        include_dirs[idx++] = arg + 2;
+      }
+    }
+  }
   anl_arena arena;
   anl_arena_init(&arena, 0);
   anl_diag_list diags;
@@ -10350,6 +10401,8 @@ static int bindgen_command(int argc, char **argv) {
   options.runtime_name = runtime_name;
   options.link_name = link_name;
   options.source_path = input;
+  options.include_dirs = include_dirs;
+  options.include_dir_count = include_dir_count;
   const char *source_text =
       source.data != NULL ? (const char *)source.data : "";
   g_diag_file = input;
@@ -10375,6 +10428,7 @@ static int bindgen_command(int argc, char **argv) {
   anl_diag_list_free(&diags);
   anl_arena_destroy(&arena);
   anl_buf_free(&source);
+  free(include_dirs);
   return rc;
 }
 

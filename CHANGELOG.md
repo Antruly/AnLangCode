@@ -11,6 +11,43 @@ conventional commit subjects.
 
 ### Added
 
+- Support explicit include search directories for angle-bracket `#include`
+  in bindgen (`src/ffi/bindgen.c`, `src/main.c`, `include/anlangc/bindgen.h`,
+  `tests/bindgen_smoke.py`, `make bindgen-test` / `BINDGEN_OK`): `anlangc
+  bindgen` now accepts repeatable `--include-dir DIR`, `--include-dir=DIR`,
+  `-I DIR`, and `-IDIR`; `anl_bindgen_options` gained
+  `include_dirs`/`include_dir_count` (default NULL/0 preserves the existing
+  skipped angle-include behavior and byte-identical output). With directories
+  provided, `#include <name>` searches each `<dir>/<name>` in order; the first
+  existing readable regular file wins (first dir shadows later dirs). Found
+  headers share quoted-include resolution: canonical `realpath` include-once
+  across quoted/angle in either order, 32-level nesting and 16 MiB total input
+  limits, recursive expansion where nested quoted includes resolve relative to
+  the found file and nested angle includes reuse the same directory list,
+  diagnostics anchored to the top-level include line with the found file path
+  prefix. Missing headers (`ENOENT`/`ENOTDIR`) remain silently skipped; active
+  conditional branches expand angle includes while `#if 0` skips them without
+  searching/reading/IO diagnostics; relative subdirectories and `..` are
+  allowed. Stable diagnostics: absolute names (leading `/`, `\`, or drive
+  `X:`; `E_UNSUPPORTED` `absolute angle-bracket include path '...' is not
+  supported; use a relative header name`), unreadable or non-regular
+  candidates (`IO` `cannot read angle-bracket include '...'`, no fallback to
+  later dirs), empty/control-char paths (`FORMAT` `empty angle-bracket include
+  path` / `invalid character in angle-bracket include path`), depth
+  (`E_UNSUPPORTED` `angle-bracket include nesting exceeds limit of 32`), total
+  input (existing limit message), malformed/unterminated/trailing-token
+  directives (existing `FORMAT` messages), and CLI missing/empty values (exit
+  2, `requires a value` / `requires a non-empty value`; unknown options keep
+  exit 2). System headers are not bundled or resolved implicitly. Tests cover
+  all four option spellings, shadowing/fallback/nested dirs, quoted-in-angle
+  relative resolution, bidirectional include-once, conditional gating, missing
+  skip, byte-stability, a real clang-compiled `-I` library with dynamic/static
+  two-backend parity, and negative diagnostics/limits. `docs/C_FFI.md`
+  §2.1/§9, `docs/ANLBIND_FORMAT.md` §3, `docs/AI_TOOLING.md`,
+  `docs/LANGUAGE_COMPLETION.md` (`abi`), `BACKLOG_AUDIT.md` (BA-004),
+  `.claude/skills`, `include/anlangc/bindgen.h`, and
+  `tests/docs_drift_smoke.py` are synchronized.
+
 - Support bounded integer type casts in bindgen constant expressions
   (`src/ffi/bindgen.c`, `tests/bindgen_smoke.py`, `make bindgen-test` /
   `BINDGEN_OK`): `anlangc bindgen` now evaluates `(TYPE) expr` casts in enum

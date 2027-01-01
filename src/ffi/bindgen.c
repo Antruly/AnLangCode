@@ -3,12 +3,14 @@
 #include "anlangc/checked.h"
 #include "anlangc/win_compat.h"
 
+#include <errno.h>
 #include <limits.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 typedef enum bg_tok_kind {
   BG_TOK_EOF = 0,
@@ -211,6 +213,8 @@ typedef struct bg_include_state {
   size_t visited_cap;
   size_t total_bytes;
   const char *source_path;
+  const char *const *include_dirs;
+  size_t include_dir_count;
 } bg_include_state;
 
 typedef struct bg_macro_event {
@@ -616,6 +620,81 @@ static char *bg_join_include_path(bg_parser *p, const char *base_path,
   memcpy(joined + dir_len, inc, inc_len);
   joined[total - 1u] = '\0';
   return joined;
+}
+
+typedef enum bg_angle_result {
+  BG_ANGLE_MISSING = 0,
+  BG_ANGLE_FOUND,
+  BG_ANGLE_IO,
+  BG_ANGLE_OOM
+} bg_angle_result;
+
+/* Searches include_dirs in order for <dir>/<name>. Missing candidates
+ * (ENOENT/ENOTDIR) continue the search; other stat/realpath failures or a
+ * non-regular candidate stop the search with BG_ANGLE_IO. */
+static bg_angle_result bg_find_angle_include(bg_parser *p,
+                                             const bg_include_state *st,
+                                             const char *name,
+                                             size_t name_len,
+                                             char **canon_out) {
+  if (st->include_dirs == NULL || st->include_dir_count == 0u) {
+    return BG_ANGLE_MISSING;
+  }
+  for (size_t i = 0; i < st->include_dir_count; ++i) {
+    const char *dir = st->include_dirs[i];
+    if (dir == NULL || dir[0] == '\0') {
+      continue;
+    }
+    const size_t dir_len = strlen(dir);
+    const bool need_sep = dir[dir_len - 1u] != '/' && dir[dir_len - 1u] != '\\';
+    const size_t sep = need_sep ? 1u : 0u;
+    if (name_len > SIZE_MAX - dir_len - sep - 1u) {
+      p->oom = true;
+      return BG_ANGLE_OOM;
+    }
+    const size_t total = dir_len + sep + name_len + 1u;
+    char *joined = (char *)bg_alloc(p, total, 1u);
+    if (joined == NULL) {
+      return BG_ANGLE_OOM;
+    }
+    memcpy(joined, dir, dir_len);
+    if (need_sep) {
+      joined[dir_len] = '/';
+    }
+    memcpy(joined + dir_len + sep, name, name_len);
+    joined[total - 1u] = '\0';
+    struct stat info;
+    if (stat(joined, &info) != 0) {
+      if (errno == ENOENT || errno == ENOTDIR) {
+        continue;
+      }
+      return BG_ANGLE_IO;
+    }
+    if (!S_ISREG(info.st_mode)) {
+      return BG_ANGLE_IO;
+    }
+    char *canon_raw = realpath(joined, NULL);
+    if (canon_raw == NULL) {
+      return BG_ANGLE_IO;
+    }
+    char *canon = bg_strndup(p, canon_raw, strlen(canon_raw));
+    free(canon_raw);
+    if (canon == NULL) {
+      return BG_ANGLE_OOM;
+    }
+    *canon_out = canon;
+    return BG_ANGLE_FOUND;
+  }
+  return BG_ANGLE_MISSING;
+}
+
+static bool bg_angle_name_is_absolute(const char *name) {
+  if (name[0] == '/' || name[0] == '\\') {
+    return true;
+  }
+  return ((name[0] >= 'A' && name[0] <= 'Z') ||
+          (name[0] >= 'a' && name[0] <= 'z')) &&
+         name[1] == ':';
 }
 
 static size_t bg_skip_directive_ws(const char *s, size_t n, size_t pos) {
@@ -1373,6 +1452,111 @@ static bool bg_expand_file(bg_parser *p, bg_include_state *st,
                              diag_end, ANL_DIAG_FORMAT,
                              "unexpected tokens after #include");
         }
+        if (st->include_dir_count > 0u) {
+          const size_t path_start = pos + 1u;
+          const size_t path_len = close - path_start;
+          if (path_len == 0u) {
+            return bg_pre_fail(p, top_level, file_path, line, col,
+                               diag_start, diag_end, ANL_DIAG_FORMAT,
+                               "empty angle-bracket include path");
+          }
+          for (size_t q = 0; q < path_len; ++q) {
+            const unsigned char ch =
+                (unsigned char)logical[path_start + q];
+            if (ch < 0x20u || ch == 0x7fu) {
+              return bg_pre_fail(p, top_level, file_path, line, col,
+                                 diag_start, diag_end, ANL_DIAG_FORMAT,
+                                 "invalid character in angle-bracket include "
+                                 "path");
+            }
+          }
+          char *inc = bg_strndup(p, logical + path_start, path_len);
+          if (inc == NULL) {
+            return false;
+          }
+          if (bg_angle_name_is_absolute(inc)) {
+            return bg_pre_fail(p, top_level, file_path, line, col,
+                               diag_start, diag_end, ANL_DIAG_UNSUPPORTED,
+                               "absolute angle-bracket include path '%s' is "
+                               "not supported; use a relative header name",
+                               inc);
+          }
+          char *canon = NULL;
+          const bg_angle_result ar =
+              bg_find_angle_include(p, st, inc, path_len, &canon);
+          if (ar == BG_ANGLE_OOM) {
+            return false;
+          }
+          if (ar == BG_ANGLE_IO) {
+            return bg_pre_fail(p, top_level, file_path, line, col,
+                               diag_start, diag_end, ANL_DIAG_IO,
+                               "cannot read angle-bracket include '%s'", inc);
+          }
+          if (ar == BG_ANGLE_FOUND) {
+            if (!bg_copy_slice(p, st, data, copy_from, i, top_level,
+                               file_path, copy_line, copy_col, anchor)) {
+              return false;
+            }
+            if (bg_visited_has(st, canon)) {
+              bg_pos_advance(data, i, dir_end, &line, &col);
+              i = dir_end;
+              copy_from = i;
+              copy_line = line;
+              copy_col = col;
+              line_prefix = dir_end > 0u && data[dir_end - 1u] == '\n';
+              continue;
+            }
+            if (depth + 1u > BG_INCLUDE_MAX_DEPTH) {
+              return bg_pre_fail(p, top_level, file_path, line, col,
+                                 diag_start, diag_end, ANL_DIAG_UNSUPPORTED,
+                                 "angle-bracket include nesting exceeds "
+                                 "limit of %u",
+                                 (unsigned)BG_INCLUDE_MAX_DEPTH);
+            }
+            anl_buf content;
+            anl_buf_init(&content);
+            const size_t remaining = BG_INCLUDE_MAX_BYTES - st->total_bytes;
+            const bg_read_result rr =
+                bg_read_limited(canon, remaining, &content);
+            if (rr != BG_READ_OK) {
+              anl_buf_free(&content);
+              if (rr == BG_READ_OOM) {
+                p->oom = true;
+                return false;
+              }
+              if (rr == BG_READ_TOO_BIG) {
+                return bg_pre_fail(p, top_level, file_path, line, col,
+                                   diag_start, diag_end,
+                                   ANL_DIAG_UNSUPPORTED,
+                                   "total header input size exceeds limit of "
+                                   "%u bytes",
+                                   (unsigned)BG_INCLUDE_MAX_BYTES);
+              }
+              return bg_pre_fail(p, top_level, file_path, line, col,
+                                 diag_start, diag_end, ANL_DIAG_IO,
+                                 "cannot read angle-bracket include '%s'",
+                                 inc);
+            }
+            st->total_bytes += content.len;
+            if (!bg_visited_add(p, st, canon)) {
+              anl_buf_free(&content);
+              return false;
+            }
+            const size_t child_anchor = top_level ? i : anchor;
+            const char *child_data =
+                content.data != NULL ? (const char *)content.data : "";
+            const bool expanded =
+                bg_expand_file(p, st, canon, child_data, content.len, false,
+                               child_anchor, depth + 1u);
+            anl_buf_free(&content);
+            if (!expanded) {
+              return false;
+            }
+            if (!bg_append_separator(p, st)) {
+              return false;
+            }
+          }
+        }
         bg_pos_advance(data, i, dir_end, &line, &col);
         i = dir_end;
         line_prefix = dir_end > 0u && data[dir_end - 1u] == '\n';
@@ -1549,6 +1733,9 @@ static bool bg_preprocess(bg_parser *p, const anl_bindgen_options *options,
   memset(&st, 0, sizeof st);
   anl_buf_init(&st.out);
   st.source_path = options->source_path;
+  st.include_dirs = options->include_dirs;
+  st.include_dir_count =
+      options->include_dirs != NULL ? options->include_dir_count : 0u;
   if (p->orig_len > BG_INCLUDE_MAX_BYTES) {
     bg_fail(p, 0, p->orig_len, ANL_DIAG_UNSUPPORTED,
             "total header input size exceeds limit of %u bytes",
