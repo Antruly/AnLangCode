@@ -56,8 +56,15 @@ typedef struct anl_bindgen_options {
  * named fields of anonymous aggregate types, flexible/zero/unspecified
  * arrays, pointer-to-array types, multidimensional array parameters, array
  * returns, arrays of function pointers, static or initialized definitions,
- * array or function-pointer globals, and function definitions are rejected
- * with diagnostics. Quoted local `#include "..."`
+ * array or function-pointer globals, function definitions, and non-pointer or
+ * base-position `restrict` qualifiers (including array-bracket `restrict`)
+ * are rejected with diagnostics. `restrict` after a pointer declarator `*`
+ * (in any order with `const`, including multi-level pointers, parameters,
+ * fields, typedefs, globals, callbacks and `sizeof`/`_Alignof`/`alignof`
+ * type names) is accepted and ignored as an aliasing hint: it does not
+ * change types, ABI/layout or `.anlbind` output, and a header using pointer
+ * `restrict` generates bytes identical to the same header without it. Quoted
+ * local `#include "..."`
  * directives are resolved relative to the including header (when
  * `source_path` is provided), expanded once per canonical file identity, and
  * inlined before parsing. Angle-bracket `#include <...>` directives are
@@ -100,8 +107,10 @@ typedef struct anl_bindgen_options {
  * typedefs, arbitrary-depth pointers, and fixed/multidimensional arrays and
  * yield an unsigned 64-bit alignment value; expressions, `void`,
  * unknown/incomplete/opaque types, function types/function pointers/
- * pointer-to-array abstract declarators, `restrict`, non-positive or
- * overflowing array lengths, and non-baseline targets are rejected, and every
+ * pointer-to-array abstract declarators, non-pointer/base-position `restrict`
+ * (`restrict qualifier is only allowed on pointer types in bindgen`),
+ * non-positive or overflowing array lengths, and non-baseline targets are
+ * rejected (pointer `restrict` is accepted and ignored), and every
  * alignment diagnostic uses the source spelling (`_Alignof` or `alignof`).
  * Both spellings inside `#if`/`#elif` (including macro bodies expanded there)
  * are `E_UNSUPPORTED` (`_Alignof is not supported in bindgen constant

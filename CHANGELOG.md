@@ -11,6 +11,38 @@ conventional commit subjects.
 
 ### Added
 
+- Support pointer `restrict` qualifiers in offline C header bindgen
+  (`src/ffi/bindgen.c`, `include/anlangc/bindgen.h`, `tests/bindgen_smoke.py`,
+  `tests/docs_drift_smoke.py`, `docs/C_FFI.md`, `docs/ANLBIND_FORMAT.md`,
+  `docs/AI_TOOLING.md`, `docs/LANGUAGE_COMPLETION.md`, `BACKLOG_AUDIT.md`,
+  `.claude/skills`, `make bindgen-test` / `BINDGEN_OK`). `restrict` after a
+  pointer declarator `*` is now accepted in any order with `const`
+  (`int *restrict`, `const char *restrict`, `int *restrict const`,
+  `int *const restrict`, multi-level `int *restrict *restrict`) across
+  function parameters/returns (including `void *restrict`/`const void *restrict`
+  prototypes), struct/union fields, typedef declarators, globals, callback
+  parameters/returns, pointer-array parameters and constant-expression type
+  names (`sizeof`/`_Alignof`/`alignof`). It is an aliasing hint only and is
+  ignored: it does not make the pointer or pointee `const`, does not affect
+  layout/ABI or `.anlbind` type spelling, and generated output is
+  byte-identical to the same header without `restrict`; pointer casts such as
+  `(int *restrict)1` still fail with the existing non-integer-cast diagnostic.
+  Non-pointer or base-position `restrict` (`restrict int`, `restrict struct S`,
+  `int restrict *p`, non-pointer fields/params/typedefs/globals/typedef-pointer
+  bases, `sizeof`/`_Alignof`/`alignof`/cast type names) is rejected with stable
+  `E_UNSUPPORTED` `restrict qualifier is only allowed on pointer types in
+  bindgen`; array-bracket qualifiers such as `void f(int a[restrict 4])` and
+  `struct s { int a[restrict 4]; }` keep `E_UNSUPPORTED` `array qualifier
+  'restrict' is not supported by bindgen`; `volatile`/`_Atomic`/`_Complex`/
+  `long double` rejections are unchanged. `tests/bindgen_smoke.py` updates the
+  former pointer-restrict `sizeof`/`_Alignof`/`alignof` negatives to positives,
+  keeps non-pointer `restrict int` negatives with the new diagnostic, and adds
+  positive declaration/size/align/real-clang-library (dynamic/static
+  two-backend parity) coverage, byte-identical no-`restrict` comparisons and
+  negative coverage (non-pointer positions, `restrict` typedef pointer base,
+  array-bracket field/parameter, pointer-cast boundary, `volatile`/`_Atomic`
+  unchanged).
+
 - Support the C23 `alignof(TYPE)` spelling as an exact alias of
   `_Alignof(TYPE)` in offline bindgen constant expressions
   (`src/ffi/bindgen.c`, `include/anlangc/bindgen.h`,

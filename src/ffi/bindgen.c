@@ -2603,7 +2603,13 @@ static bool bg_parse_star_list(bg_parser *p, bg_star_list *out) {
         bg_advance(p);
         continue;
       }
-      if (bg_tok_is(&p->tok, "restrict") || bg_tok_is(&p->tok, "volatile")) {
+      /* `restrict` is an aliasing hint only: accept it after `*` in any
+       * order with `const` and ignore it (no ABI, layout or type effect). */
+      if (bg_tok_is(&p->tok, "restrict")) {
+        bg_advance(p);
+        continue;
+      }
+      if (bg_tok_is(&p->tok, "volatile")) {
         return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
                        "pointer qualifier '%.*s' is not supported by bindgen",
                        (int)p->tok.len, p->tok.text);
@@ -2759,7 +2765,12 @@ static bool bg_parse_type_spec_impl(bg_parser *p, bg_type *out,
       bg_advance(p);
       continue;
     }
-    if (bg_tok_is(t, "volatile") || bg_tok_is(t, "restrict")) {
+    if (bg_tok_is(t, "restrict")) {
+      return bg_fail(
+          p, t->start, t->end, ANL_DIAG_UNSUPPORTED,
+          "restrict qualifier is only allowed on pointer types in bindgen");
+    }
+    if (bg_tok_is(t, "volatile")) {
       return bg_fail(p, t->start, t->end, ANL_DIAG_UNSUPPORTED,
                      "qualifier '%.*s' is not supported by bindgen",
                      (int)t->len, t->text);
@@ -4663,8 +4674,9 @@ static bool bg_cexpr_parse_typeop(bg_cexpr_ctx *ctx, bg_cval *out,
       continue;
     }
     if (bg_cexpr_tok_is_name(t, "restrict")) {
-      return bg_cexpr_fail(ctx, t->start, t->end, ANL_DIAG_UNSUPPORTED,
-                           "qualifier 'restrict' is not supported by bindgen");
+      return bg_cexpr_fail(
+          ctx, t->start, t->end, ANL_DIAG_UNSUPPORTED,
+          "restrict qualifier is only allowed on pointer types in bindgen");
     }
     if (bg_cexpr_tok_is_name(t, "_Atomic")) {
       return bg_cexpr_fail(ctx, t->start, t->end, ANL_DIAG_UNSUPPORTED,
@@ -5018,16 +5030,12 @@ static bool bg_cexpr_parse_typeop(bg_cexpr_ctx *ctx, bg_cval *out,
     }
     for (;;) {
       if (bg_cexpr_tok_is_name(&ctx->tok, "const") ||
-          bg_cexpr_tok_is_name(&ctx->tok, "volatile")) {
+          bg_cexpr_tok_is_name(&ctx->tok, "volatile") ||
+          bg_cexpr_tok_is_name(&ctx->tok, "restrict")) {
         if (!bg_cexpr_lex(ctx)) {
           return false;
         }
         continue;
-      }
-      if (bg_cexpr_tok_is_name(&ctx->tok, "restrict")) {
-        return bg_cexpr_fail(
-            ctx, ctx->tok.start, ctx->tok.end, ANL_DIAG_UNSUPPORTED,
-            "pointer qualifier 'restrict' is not supported by bindgen");
       }
       if (bg_cexpr_tok_is_name(&ctx->tok, "_Atomic")) {
         return bg_cexpr_fail(ctx, ctx->tok.start, ctx->tok.end,
@@ -5172,8 +5180,9 @@ static bool bg_cexpr_parse_cast_type(bg_cexpr_ctx *ctx, size_t open_start,
       continue;
     }
     if (bg_cexpr_tok_is_name(t, "restrict")) {
-      return bg_cexpr_fail(ctx, t->start, t->end, ANL_DIAG_UNSUPPORTED,
-                           "qualifier 'restrict' is not supported by bindgen");
+      return bg_cexpr_fail(
+          ctx, t->start, t->end, ANL_DIAG_UNSUPPORTED,
+          "restrict qualifier is only allowed on pointer types in bindgen");
     }
     if (bg_cexpr_tok_is_name(t, "_Atomic")) {
       return bg_cexpr_fail(ctx, t->start, t->end, ANL_DIAG_UNSUPPORTED,

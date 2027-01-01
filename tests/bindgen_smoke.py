@@ -7327,6 +7327,226 @@ def expect_anonymous_members():
     NEG_COUNT += 2
 
 
+
+def expect_restrict_pointers():
+    global CHECK_COUNT, NEG_COUNT
+    # Positive declaration matrix: `restrict` on pointer declarators is
+    # accepted and ignored (only `const` drives the emitted pointer types and
+    # mutability); output must be byte-identical to the same header without
+    # `restrict`.
+    decl_pairs = [
+        ("typedef int *r_intp;",
+         "typedef int *restrict r_intp;"),
+        ("typedef int (*r_cb)(int *p, const char *s);",
+         "typedef int (*r_cb)(int *restrict p, const char *restrict s);"),
+        ("typedef int *(*r_ret_cb)(int *p);",
+         "typedef int *restrict (*r_ret_cb)(int *restrict p);"),
+        ("struct rbuf { int *data; const char *name; int *const end; };",
+         "struct rbuf { int *restrict data; const char *restrict name; "
+         "int *restrict const end; };"),
+        ("union runion { int *data; const char *name; };",
+         "union runion { int *restrict data; "
+         "const char *restrict name; };"),
+        ("int *r_ret(const int *in);",
+         "int *restrict r_ret(const int *restrict in);"),
+        ("void *r_copy(void *dst, const void *src, size_t n);",
+         "void *restrict r_copy(void *restrict dst, "
+         "const void *restrict src, size_t n);"),
+        ("int r_apply(int (*cb)(int *p, const char *s));",
+         "int r_apply(int (*cb)(int *restrict p, "
+         "const char *restrict s));"),
+        ("int r_apply_ret(r_ret_cb cb);", "int r_apply_ret(r_ret_cb cb);"),
+        ("void r_td(r_intp p);", "void r_td(r_intp p);"),
+        ("extern int *r_global;", "extern int *restrict r_global;"),
+        ("extern int *const r_cglobal;",
+         "extern int *restrict const r_cglobal;"),
+        ("void r_arrp(int *a[4]);", "void r_arrp(int *restrict a[4]);"),
+        ("void r_mix1(int *const p);", "void r_mix1(int *const restrict p);"),
+        ("void r_mix2(int *const p);", "void r_mix2(int *restrict const p);"),
+        ("void r_mix3(const int *const *p);",
+         "void r_mix3(const int *restrict const *restrict p);"),
+        ("void r_m1(int **p);", "void r_m1(int *restrict *restrict p);"),
+    ]
+    prelude = "#include <stddef.h>\n"
+    plain_h = prelude + "\n".join(p for p, _ in decl_pairs) + "\n"
+    restr_h = prelude + "\n".join(r for _, r in decl_pairs) + "\n"
+    plain = TMP / "restrict_plain.h"
+    restr = TMP / "restrict_restr.h"
+    plain.write_text(plain_h)
+    restr.write_text(restr_h)
+    # The restrict header must be valid C99 according to clang.
+    cc_syntax = run([CLANG, "-std=c99", "-fsyntax-only", "-x", "c", restr])
+    if cc_syntax.returncode != 0:
+        fail("clang syntax check restrict header", cc_syntax)
+    pp = bindgen(plain, None, binding_id="example.rstr")
+    pr = bindgen(restr, None, binding_id="example.rstr")
+    if pp.returncode != 0:
+        fail("bindgen plain restrict baseline", pp)
+    if pr.returncode != 0:
+        fail("bindgen restrict pointer declarations", pr)
+    if pp.stdout != pr.stdout:
+        fail("bindgen restrict pointer output differs from plain header",
+             extra=pr.stdout.decode())
+    text = pr.stdout.decode()
+    for needle in (
+        "(params (dst (ptr c-void)) (src (ptr-const c-void)) (n c-size))",
+        "(ret (ptr c-void))",
+        "(params (in (ptr-const c-int)))",
+        "(ret (ptr c-int))",
+        "(field data (ptr c-int))",
+        "(field name (ptr-const c-char))",
+        "(field end (ptr c-int))",
+        "(params (p (ptr (ptr c-int))))",
+        "(params (cb (fnptr (params (ptr c-int) "
+        "(ptr-const c-char)) (ret c-int))))",
+        "(params (cb (fnptr (params (ptr c-int)) (ret (ptr c-int)))))",
+        "(params (p (ptr c-int)))",
+    ):
+        if needle not in text:
+            fail(f"bindgen restrict output missing {needle!r}", extra=text)
+    # `restrict` alone never implies pointer/pointee constness or mutability.
+    for name, mutable in (("r_global", "true"), ("r_cglobal", "false")):
+        block = re.search(
+            rf"\(global {name}\n\s+\(symbol \"{name}\"\)\n\s+"
+            rf"\(type \(ptr c-int\)\)\n\s+\(mutable {mutable}\)\)", text)
+        if block is None:
+            fail(f"bindgen restrict global {name} type/mutability mismatch",
+                 extra=text)
+    CHECK_COUNT += 1
+
+    # sizeof/_Alignof/C23 alignof accept pointer `restrict` with the same
+    # size/alignment and byte-identical output as the unqualified type.
+    size_h = '''enum r_sizes {
+  rs_sizeof_ptr = sizeof(int *restrict),
+  rs_sizeof_cptr = sizeof(const char *restrict),
+  rs_sizeof_multi = sizeof(int *restrict *restrict),
+  rs_sizeof_mix = sizeof(int *restrict const),
+  rs_alignof_ptr = _Alignof(int *restrict),
+  rs_alignof_cptr = _Alignof(const char *restrict),
+  rs_alignof_c23 = alignof(int *restrict),
+  rs_alignof_c23_cptr = alignof(const char *restrict),
+  rs_cast_size = (int)(sizeof(int *restrict) == 8),
+  rs_size_eq = sizeof(int *restrict) == sizeof(int *),
+  rs_align_eq = alignof(const char *restrict) == alignof(const char *)
+};
+_Static_assert(sizeof(int *restrict) == sizeof(int *));
+_Static_assert(_Alignof(const char *restrict) == _Alignof(const char *));
+_Static_assert(alignof(int *restrict) == alignof(int *));
+int r_sizes_probe(void);
+'''
+    size_plain_h = size_h.replace(" restrict", "")
+    size_h_path = TMP / "restrict_sizes.h"
+    size_plain_path = TMP / "restrict_sizes_plain.h"
+    size_h_path.write_text(size_h)
+    size_plain_path.write_text(size_plain_h)
+    ps = bindgen(size_h_path, None, binding_id="example.rsize")
+    psp = bindgen(size_plain_path, None, binding_id="example.rsize")
+    if ps.returncode != 0 or psp.returncode != 0:
+        fail("bindgen restrict sizeof/alignof positive", ps, psp)
+    if ps.stdout != psp.stdout:
+        fail("bindgen restrict sizeof/alignof output differs from plain",
+             extra=ps.stdout.decode())
+    stext = ps.stdout.decode()
+    for name in ("rs_sizeof_ptr", "rs_sizeof_cptr", "rs_sizeof_multi",
+                 "rs_sizeof_mix", "rs_alignof_ptr", "rs_alignof_cptr",
+                 "rs_alignof_c23", "rs_alignof_c23_cptr"):
+        if f"(value {name} 8)" not in stext:
+            fail(f"bindgen restrict size/align value {name} mismatch",
+                 extra=stext)
+    for name in ("rs_cast_size", "rs_size_eq", "rs_align_eq"):
+        if f"(value {name} 1)" not in stext:
+            fail(f"bindgen restrict size/align relation {name} mismatch",
+                 extra=stext)
+    CHECK_COUNT += 1
+
+    # Real clang-compiled C library using restrict in prototypes and struct
+    # fields: dynamic `.so` and static `.a` parity on interpreter and native.
+    rdir = TMP / "restrict_lib"
+    rdir.mkdir()
+    rheader = rdir / "rlib.h"
+    rheader.write_text('''#include <stddef.h>
+struct r_pair { int x; int y; };
+struct r_holder { int *restrict data; int count; };
+int r_pair_sum(struct r_pair p);
+int r_pointer_null(int *restrict p);
+int r_holder_count(const struct r_holder *restrict holder);
+''')
+    rsrc = rdir / "rlib.c"
+    rsrc.write_text('''#include "rlib.h"
+int r_pair_sum(struct r_pair p) { return p.x + p.y; }
+int r_pointer_null(int *restrict p) { return p == 0; }
+int r_holder_count(const struct r_holder *restrict holder) {
+  return holder == 0 ? -1 : holder->count + (holder->data == 0);
+}
+''')
+    rlib_so = rdir / "librlib.so"
+    rlib_o = rdir / "rlib.o"
+    rlib_a = rdir / "librlib.a"
+    cc = run([CLANG, "-std=c99", "-shared", "-fPIC", "-I", rdir, rsrc,
+              "-o", rlib_so])
+    if cc.returncode != 0:
+        fail("compile clang restrict library", cc)
+    cc_obj = run([CLANG, "-std=c99", "-c", "-O2", "-fPIC", "-I", rdir,
+                  rsrc, "-o", rlib_o])
+    if cc_obj.returncode != 0:
+        fail("compile clang restrict static object", cc_obj)
+    ar = run([AR, "rcs", rlib_a, rlib_o])
+    if ar.returncode != 0:
+        fail("archive clang restrict static library", ar)
+    rbinding = TMP / "rlib.anlbind"
+    pr = bindgen(rheader, rbinding, link_name="rlib",
+                 runtime_name=str(rlib_so), binding_id="example.rlib")
+    if pr.returncode != 0:
+        fail("bindgen clang restrict library header", pr)
+    app = TMP / "restrict_app.anl"
+    app.write_text('''(anl 1 (module restrict.app)
+  (fn main (params) (ret i32) (effects io alloc abort task)
+    (println (unsafe (call.extern example.rlib r_pair_sum
+      (ffi.make example.rlib r_pair (field x (const i32 20))
+        (field y (const i32 22))))))
+    (println (unsafe (call.extern example.rlib r_pointer_null
+      (ptr.null i32))))
+    (println (unsafe (call.extern example.rlib r_holder_count
+      (ptr.null i32))))
+    (return (const i32 0))))
+''')
+    expected = b"42\n1\n-1\n"
+    chk = run([ANLANG, "ffi-check", ABI, rbinding, app])
+    if chk.returncode != 0 or b"ffi check ok:" not in chk.stdout:
+        fail("ffi-check clang restrict binding", chk)
+    ir = run([ANLANG, "ffi-run", ABI, rbinding, app])
+    if ir.returncode != 0 or ir.stderr or ir.stdout != expected + b"0\n":
+        fail("ffi-run clang restrict binding mismatch", ir,
+             extra=f"stdout={ir.stdout!r}")
+    ll = TMP / "restrict_app.ll"
+    em = run([ANLANG, "ffi-emit-llvm", ABI, rbinding, app, ll])
+    if em.returncode != 0 or em.stderr or not ll.exists():
+        fail("ffi-emit-llvm clang restrict binding", em)
+    exe = TMP / "restrict_app.bin"
+    cc = run([CLANG, "-O2", ll, "-o", exe, f"-L{rdir}", "-lrlib",
+              f"-Wl,-rpath,{rdir}", "-lm", "-ldl"])
+    if cc.returncode != 0 or cc.stderr:
+        fail("clang link restrict binding IR", cc)
+    rn = subprocess.run([str(exe)], cwd=str(ROOT), env=clean_env(),
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        timeout=60)
+    if rn.returncode != 0 or rn.stderr or rn.stdout != expected:
+        fail("native restrict binding mismatch",
+             extra=f"stdout={rn.stdout!r} expected={expected!r}")
+    static_exe = TMP / "restrict_app_static.bin"
+    cc_s = run([CLANG, "-O2", ll, rlib_a, "-o", static_exe,
+                "-lm", "-ldl"])
+    if cc_s.returncode != 0 or cc_s.stderr:
+        fail("clang static link restrict binding IR", cc_s)
+    rns = subprocess.run([str(static_exe)], cwd=str(ROOT), env=clean_env(),
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         timeout=60)
+    if rns.returncode != 0 or rns.stderr or rns.stdout != expected:
+        fail("native static restrict binding mismatch",
+             extra=f"stdout={rns.stdout!r} expected={expected!r}")
+    CHECK_COUNT += 1
+
+
 def expect_rejections():
     global NEG_COUNT
     cases = [
@@ -7568,10 +7788,12 @@ def expect_rejections():
          "FORMAT", "expected integer constant expression"),
         ("sizeof_restrict_qualifier",
          "enum e { a = sizeof(restrict int) };",
-         "E_UNSUPPORTED", "qualifier 'restrict' is not supported"),
-        ("sizeof_pointer_restrict_qualifier",
-         "enum e { a = sizeof(int *restrict) };",
-         "E_UNSUPPORTED", "pointer qualifier 'restrict' is not supported"),
+         "E_UNSUPPORTED",
+         "restrict qualifier is only allowed on pointer types in bindgen"),
+        ("sizeof_restrict_typedef_pointer",
+         "typedef int *rip; enum e { a = sizeof(restrict rip) };",
+         "E_UNSUPPORTED",
+         "restrict qualifier is only allowed on pointer types in bindgen"),
         ("sizeof_long_double",
          "enum e { a = sizeof(long double) };",
          "E_UNSUPPORTED", "long double is not supported"),
@@ -7649,10 +7871,12 @@ def expect_rejections():
          "E_UNSUPPORTED", "unsupported _Alignof type form"),
         ("alignof_restrict_qualifier",
          "enum e { a = _Alignof(restrict int) };",
-         "E_UNSUPPORTED", "qualifier 'restrict' is not supported"),
-        ("alignof_pointer_restrict_qualifier",
-         "enum e { a = _Alignof(int *restrict) };",
-         "E_UNSUPPORTED", "pointer qualifier 'restrict' is not supported"),
+         "E_UNSUPPORTED",
+         "restrict qualifier is only allowed on pointer types in bindgen"),
+        ("alignof_restrict_typedef_pointer",
+         "typedef int *rip; enum e { a = _Alignof(restrict rip) };",
+         "E_UNSUPPORTED",
+         "restrict qualifier is only allowed on pointer types in bindgen"),
         ("alignof_long_double",
          "enum e { a = _Alignof(long double) };",
          "E_UNSUPPORTED", "long double is not supported"),
@@ -7748,10 +7972,12 @@ def expect_rejections():
          "E_UNSUPPORTED", "unsupported alignof type form"),
         ("alignof_c23_restrict_qualifier",
          "enum e { a = alignof(restrict int) };",
-         "E_UNSUPPORTED", "qualifier 'restrict' is not supported"),
-        ("alignof_c23_pointer_restrict_qualifier",
-         "enum e { a = alignof(int *restrict) };",
-         "E_UNSUPPORTED", "pointer qualifier 'restrict' is not supported"),
+         "E_UNSUPPORTED",
+         "restrict qualifier is only allowed on pointer types in bindgen"),
+        ("alignof_c23_restrict_typedef_pointer",
+         "typedef int *rip; enum e { a = alignof(restrict rip) };",
+         "E_UNSUPPORTED",
+         "restrict qualifier is only allowed on pointer types in bindgen"),
         ("alignof_c23_long_double",
          "enum e { a = alignof(long double) };",
          "E_UNSUPPORTED", "long double is not supported"),
@@ -7974,8 +8200,45 @@ def expect_rejections():
          "E_UNSUPPORTED", "_Atomic"),
         ("volatile_type", "int f(volatile int x);",
          "E_UNSUPPORTED", "volatile"),
+        ("volatile_pointer_qualifier", "int f(int *volatile p);",
+         "E_UNSUPPORTED", "pointer qualifier 'volatile' is not supported"),
+        ("restrict_plus_volatile_pointer_qualifier",
+         "int f(int *restrict volatile p);",
+         "E_UNSUPPORTED", "pointer qualifier 'volatile' is not supported"),
         ("atomic_type", "int f(_Atomic int x);",
          "E_UNSUPPORTED", "_Atomic"),
+        ("restrict_variable", "restrict int x;",
+         "E_UNSUPPORTED",
+         "restrict qualifier is only allowed on pointer types in bindgen"),
+        ("restrict_struct_field",
+         "struct r { restrict int x; }; int f(struct r v);",
+         "E_UNSUPPORTED",
+         "restrict qualifier is only allowed on pointer types in bindgen"),
+        ("restrict_param", "int f(restrict int x);",
+         "E_UNSUPPORTED",
+         "restrict qualifier is only allowed on pointer types in bindgen"),
+        ("restrict_typedef", "typedef restrict int rint;",
+         "E_UNSUPPORTED",
+         "restrict qualifier is only allowed on pointer types in bindgen"),
+        ("restrict_struct_tag",
+         "struct r { int x; }; restrict struct r g;",
+         "E_UNSUPPORTED",
+         "restrict qualifier is only allowed on pointer types in bindgen"),
+        ("restrict_variable_after_type", "int restrict *p;",
+         "E_UNSUPPORTED",
+         "restrict qualifier is only allowed on pointer types in bindgen"),
+        ("restrict_base_pointer_typedef",
+         "typedef int *rip; restrict rip p;",
+         "E_UNSUPPORTED",
+         "restrict qualifier is only allowed on pointer types in bindgen"),
+        ("restrict_array_field_qualifier",
+         "struct r { int a[restrict 4]; }; int f(struct r v);",
+         "E_UNSUPPORTED",
+         "array qualifier 'restrict' is not supported by bindgen"),
+        ("restrict_array_param_qualifier",
+         "void f(int a[restrict 4]);",
+         "E_UNSUPPORTED",
+         "array qualifier 'restrict' is not supported by bindgen"),
         ("uppercase_symbol", "int Add(int a);",
          "E_FFI_ABI", "lowercase identifier"),
         ("duplicate_symbol", "int add(int a); int add(int b);",
@@ -8250,7 +8513,14 @@ def expect_rejections():
          "enum e { a = (int)(-1 << 1) };",
          "E_TYPE_INVALID", "left shift of a negative value"),
         ("enum_cast_restrict_qualifier", "enum e { a = (restrict int)1 };",
-         "E_UNSUPPORTED", "qualifier 'restrict' is not supported"),
+         "E_UNSUPPORTED",
+         "restrict qualifier is only allowed on pointer types in bindgen"),
+        ("enum_cast_pointer_restrict", "enum e { a = (int *restrict)1 };",
+         "E_UNSUPPORTED", "casts to non-integer types are not supported"),
+        ("enum_cast_restrict_typedef_pointer",
+         "typedef int *rip; enum e { a = (restrict rip)1 };",
+         "E_UNSUPPORTED",
+         "restrict qualifier is only allowed on pointer types in bindgen"),
         ("enum_cast_atomic_type", "enum e { a = (_Atomic int)1 };",
          "E_UNSUPPORTED", "_Atomic types are not supported"),
         ("enum_cast_complex_type", "enum e { a = (_Complex int)1 };",
@@ -8474,6 +8744,7 @@ try:
     expect_error_warning_directives()
     expect_static_asserts()
     expect_variadic()
+    expect_restrict_pointers()
     expect_rejections()
 finally:
     shutil.rmtree(TMP, ignore_errors=True)
