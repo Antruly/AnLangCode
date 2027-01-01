@@ -36,7 +36,11 @@ expressions (nested/recursive expansion with bounded depth, quoted includes,
 redefinition/undef/ordering rules and malformed/body/type-name
 rejections), function-like macro defined-ness visible to conditionals and
 `#undef` (never expanded/evaluated; clear function-like rejection in constant
-expressions), and explicit
+expressions), file-scope `_Static_assert`/C23 `static_assert` evaluation
+(constant-expression checks, sizeof/layout, macros, casts, enum constants,
+conditional gating, real clang library dynamic/static parity, byte-stable
+no-assertion output and stable malformed/failed/non-file-scope rejections),
+and explicit
 rejections for
 unsupported aggregate, callback boundary, flexible/zero/unspecified arrays,
 pointer-to-array, variadic, bitfield, static/initialized/array/void/opaque/
@@ -4969,6 +4973,349 @@ int32_t cast_layout_size(void) { return (int32_t)sizeof(struct cast_layout); }
     NEG_COUNT += 1
 
 
+
+def expect_static_asserts():
+    global CHECK_COUNT, NEG_COUNT
+    # File-scope _Static_assert / C23 static_assert: positive matrix with
+    # constant-expression contexts, layout sizeof, macros, casts, enum
+    # constants, multiple assertions, conditional gating and C23 spelling.
+    sa_header = TMP / "static_assert_simple.h"
+    sa_header.write_text(
+        "#include <stdint.h>\n"
+        "#define SA_N 4\n"
+        "#define SA_M (SA_N * 2)\n"
+        "typedef int32_t sa_i32;\n"
+        "struct sa_pair { char tag; int32_t value; };\n"
+        "enum sa_vals { sa_a = 1, sa_b = sa_a + 2 };\n"
+        "_Static_assert(1);\n"
+        "_Static_assert(2 + 2 == 4, \"arithmetic\");\n"
+        "_Static_assert(sizeof(int) == 4, \"int width\");\n"
+        "_Static_assert(sizeof(struct sa_pair) == 8, \"pair layout\");\n"
+        "_Static_assert(SA_M == 8, \"macro condition\");\n"
+        "_Static_assert((signed char)200 == -56, \"cast condition\");\n"
+        "_Static_assert(sa_b == 3, \"enum condition\");\n"
+        "_Static_assert(1, \"adjacent \" \"string \" \"literals\");\n"
+        "_Static_assert(1, \"escapes \\n\\t\\\"\\\\\");\n"
+        "_Static_assert(sizeof(sa_i32) == 4, \"typedef sizeof\");\n"
+        "_Static_assert(sizeof(struct sa_pair[2]) == 16, \"array sizeof\");\n"
+        "_Static_assert((unsigned char)300 == 44);\n"
+        "_Static_assert(0 == 0 && (unsigned)-1 > 0);\n"
+        "static_assert(SA_N == 4, \"c23 spelling\");\n"
+        "#ifdef SA_N\n"
+        "_Static_assert(SA_N == 4, \"active ifdef\");\n"
+        "#elif 0\n"
+        "_Static_assert(0, \"inactive elif\");\n"
+        "#endif\n"
+        "#if 1\n"
+        "_Static_assert(sizeof(long) == 8, \"active if 1\");\n"
+        "#endif\n"
+        "#if 0\n"
+        "_Static_assert(0, \"inactive if 0\");\n"
+        "_Static_assert(sa_missing_name, \"unknown in inactive\");\n"
+        "#include \"sa_missing_in_inactive.h\"\n"
+        "#endif\n"
+        "_Static_assert(\n"
+        "    1\n"
+        ");\n"
+        "int32_t sa_probe(const struct sa_pair *p, enum sa_vals v);\n")
+    psa = bindgen(sa_header, None, binding_id="example.sa")
+    if psa.returncode != 0:
+        fail("bindgen static_assert positive", psa)
+    sa_text = psa.stdout.decode()
+    for needle in (
+            "(layout-check (size 8) (align 4) (offset tag 0) "
+            "(offset value 4))",
+            "(value sa_a 1)", "(value sa_b 3)", "(fn sa_probe\n"):
+        if needle not in sa_text:
+            fail(f"bindgen static_assert output missing {needle!r}",
+                 extra=sa_text)
+    if "_Static_assert" in sa_text or "static_assert" in sa_text:
+        fail("static assertion leaked into .anlbind output", extra=sa_text)
+    CHECK_COUNT += 1
+
+    # Assertions emit nothing: a header with assertions produces bytes identical
+    # to the same declarations without assertions.
+    plain_h = TMP / "static_assert_plain.h"
+    plain_h.write_text(
+        "#include <stdint.h>\n"
+        "#define BASE_K 2\n"
+        "struct base_s { int a; char b; };\n"
+        "enum base_e { base_a = 1, base_b = base_a + 2 };\n"
+        "int base_fn(struct base_s s, enum base_e e);\n")
+    checked_h = TMP / "static_assert_checked.h"
+    checked_h.write_text(
+        "#include <stdint.h>\n"
+        "#define BASE_K 2\n"
+        "_Static_assert(BASE_K == 2, \"before declarations\");\n"
+        "_Static_assert(sizeof(int) == 4);\n"
+        "struct base_s { int a; char b; };\n"
+        "_Static_assert(sizeof(struct base_s) == 8, \"layout\");\n"
+        "enum base_e { base_a = 1, base_b = base_a + 2 };\n"
+        "_Static_assert(base_b == 3, \"enum\");\n"
+        "int base_fn(struct base_s s, enum base_e e);\n"
+        "_Static_assert(BASE_K + 2 == 4);\n")
+    pb = bindgen(plain_h, None, link_name=None, binding_id="example.base")
+    pc = bindgen(checked_h, None, link_name=None, binding_id="example.base")
+    if pb.returncode != 0 or pc.returncode != 0:
+        fail("bindgen static_assert byte stability positive",
+             pb if pb.returncode else pc)
+    if pb.stdout != pc.stdout:
+        fail("bindgen static_assert changed .anlbind output",
+             extra=pb.stdout.decode() + "\n---\n" + pc.stdout.decode())
+    CHECK_COUNT += 1
+
+    # Real clang-compiled C library whose header contains _Static_assert /
+    # static_assert checks; dynamic/static two-backend parity.
+    sadir = TMP / "sa_lib"
+    sadir.mkdir()
+    header = sadir / "salib.h"
+    header.write_text('''#ifndef SALIB_H
+#define SALIB_H
+#include <stdint.h>
+#define SALIB_SCALE 3
+struct salib_item {
+  int32_t id;
+  uint16_t flags;
+  char tag;
+};
+enum salib_mode { salib_mode_off = 0, salib_mode_on = 2 };
+_Static_assert(sizeof(int32_t) == 4, "int32 width");
+_Static_assert(sizeof(struct salib_item) == 8, "item layout");
+_Static_assert(SALIB_SCALE == 3, "scale macro");
+_Static_assert((unsigned char)300 == 44, "cast");
+_Static_assert(salib_mode_on == 2, "enum");
+#if 1
+_Static_assert(sizeof(long) == 8, "lp64");
+#endif
+#if 0
+_Static_assert(0, "disabled branch");
+#endif
+static_assert(SALIB_SCALE * 2 == 6, "c23 spelling");
+int32_t salib_scale(int32_t x);
+int32_t salib_flip(int32_t mode);
+int32_t salib_item_sum(const struct salib_item *item);
+#endif
+''')
+    src = sadir / "salib.c"
+    src.write_text('''#include "salib.h"
+int32_t salib_scale(int32_t x) { return x * SALIB_SCALE; }
+int32_t salib_flip(int32_t mode) {
+  return mode == salib_mode_on ? salib_mode_off : salib_mode_on;
+}
+int32_t salib_item_sum(const struct salib_item *item) {
+  return item ? item->id + (int32_t)item->flags + (int32_t)item->tag : -1;
+}
+''')
+    lib = sadir / "libsalib.so"
+    cc = run([CLANG, "-shared", "-fPIC", "-std=c23", "-I", sadir, src,
+              "-o", lib])
+    if cc.returncode != 0:
+        fail("compile static_assert C library", cc)
+    obj = sadir / "salib.o"
+    cc_obj = run([CLANG, "-c", "-O2", "-fPIC", "-std=c23", "-I", sadir,
+                  src, "-o", obj])
+    if cc_obj.returncode != 0:
+        fail("compile static_assert static C object", cc_obj)
+    static_lib = sadir / "libsalib.a"
+    ar = run([AR, "rcs", static_lib, obj])
+    if ar.returncode != 0:
+        fail("archive static_assert C library", ar)
+    binding = TMP / "salib.anlbind"
+    pb = bindgen(header, binding, link_name="salib", runtime_name=str(lib),
+                 binding_id="example.salib")
+    if pb.returncode != 0:
+        fail("bindgen static_assert real header positive", pb)
+    text = binding.read_text()
+    for needle in (
+            "(layout-check (size 8) (align 4) (offset id 0) "
+            "(offset flags 4) (offset tag 6))",
+            "(value salib_mode_off 0)", "(value salib_mode_on 2)",
+            "(fn salib_scale\n", "(fn salib_flip\n",
+            "(fn salib_item_sum\n"):
+        if needle not in text:
+            fail(f"bindgen static_assert real output missing {needle!r}",
+                 extra=text)
+    if "_Static_assert" in text or "static_assert" in text:
+        fail("static assertion leaked into real .anlbind output", extra=text)
+
+    app = TMP / "salib_app.anl"
+    app.write_text('''(anl 1 (module salib.app)
+  (fn main (params) (ret i32) (effects io alloc abort task)
+    (println (unsafe (call.extern example.salib salib_scale (const i32 7))))
+    (println (unsafe (call.extern example.salib salib_flip (const i32 2))))
+    (println (unsafe (call.extern example.salib salib_item_sum
+      (ptr.null i32))))
+    (return (const i32 0))))
+''')
+    expected_out = b"21\n0\n-1\n"
+    chk = run([ANLANG, "ffi-check", ABI, binding, app])
+    if chk.returncode != 0 or b"ffi check ok:" not in chk.stdout:
+        fail("ffi-check generated static_assert binding", chk)
+    ir = run([ANLANG, "ffi-run", ABI, binding, app])
+    if ir.returncode != 0 or ir.stderr or ir.stdout != expected_out + b"0\n":
+        fail("ffi-run generated static_assert binding mismatch",
+             extra=f"stdout={ir.stdout!r}", proc=ir)
+    ll = TMP / "salib_app.ll"
+    em = run([ANLANG, "ffi-emit-llvm", ABI, binding, app, ll])
+    if em.returncode != 0 or em.stderr or not ll.exists():
+        fail("ffi-emit-llvm generated static_assert binding", em)
+    exe = TMP / "salib_app.bin"
+    cc2 = run([CLANG, "-O2", ll, "-o", exe, f"-L{sadir}", "-lsalib",
+               f"-Wl,-rpath,{sadir}", "-lm", "-ldl"])
+    if cc2.returncode != 0 or cc2.stderr:
+        fail("clang link generated static_assert binding IR", cc2)
+    rn = subprocess.run([str(exe)], cwd=str(ROOT), env=clean_env(),
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        timeout=60)
+    if rn.returncode != 0 or rn.stderr or rn.stdout != expected_out:
+        fail("native generated static_assert binding mismatch",
+             extra=f"stdout={rn.stdout!r} expected={expected_out!r}")
+    static_exe = TMP / "salib_app_static.bin"
+    cc_s = run([CLANG, "-O2", ll, static_lib, "-o", static_exe, "-lm",
+                "-ldl"])
+    if cc_s.returncode != 0 or cc_s.stderr:
+        fail("clang static link generated static_assert binding IR", cc_s)
+    rns = subprocess.run([str(static_exe)], cwd=str(ROOT), env=clean_env(),
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         timeout=60)
+    if rns.returncode != 0 or rns.stderr or rns.stdout != expected_out:
+        fail("native static generated static_assert binding mismatch",
+             extra=f"stdout={rns.stdout!r} expected={expected_out!r}")
+    CHECK_COUNT += 1
+
+    # Failed assertions are anchored at the _Static_assert keyword span and
+    # include the optional message text.
+    anchor_h = TMP / "static_assert_anchor.h"
+    anchor_h.write_text(
+        "int anchor_fn(void);\n"
+        "_Static_assert(0, \"anchored failure\");\n")
+    anchor_out = TMP / "static_assert_anchor.anlbind"
+    panch = bindgen(anchor_h, anchor_out)
+    if panch.returncode != 1:
+        fail("bindgen static_assert anchored failure: expected exit 1",
+             panch)
+    err = panch.stderr.decode("utf-8", "replace")
+    if ("E_TYPE_INVALID" not in err or "at 2:1:" not in err or
+            "static assertion failed in bindgen constant expression: "
+            "anchored failure" not in err):
+        fail("bindgen static_assert anchored failure diagnostic", panch)
+    if anchor_out.exists():
+        fail("bindgen static_assert anchored failure wrote output")
+    NEG_COUNT += 1
+
+    # Deterministic 64-byte truncation of a long failure message.
+    long_msg = "m" * 80
+    long_h = TMP / "static_assert_long_msg.h"
+    long_h.write_text(
+        f"_Static_assert(0, \"{long_msg}\");\nint f(void);\n")
+    plong = bindgen(long_h, None)
+    if plong.returncode != 1:
+        fail("bindgen static_assert long message: expected exit 1", plong)
+    lerr = plong.stderr.decode("utf-8", "replace")
+    if ("m" * 64) not in lerr or ("m" * 65) in lerr:
+        fail("bindgen static_assert long message not truncated to 64 bytes",
+             plong)
+    NEG_COUNT += 1
+
+    # Negative matrix: failing conditions, UB, unknown/forward references,
+    # unsupported sizeof/cast forms, malformed syntax and rejected positions.
+    cases = [
+        ("assert_false", "_Static_assert(0);\nint f(void);",
+         "E_TYPE_INVALID",
+         "static assertion failed in bindgen constant expression"),
+        ("assert_false_message",
+         "_Static_assert(0, \"must be positive\");\nint f(void);",
+         "E_TYPE_INVALID", "must be positive"),
+        ("assert_sizeof_mismatch", "_Static_assert(sizeof(long) == 4);\n"
+         "int f(void);", "E_TYPE_INVALID",
+         "static assertion failed in bindgen constant expression"),
+        ("assert_div_zero", "_Static_assert(1 / 0);\nint f(void);",
+         "E_TYPE_INVALID", "division by zero in constant expression"),
+        ("assert_mod_zero", "_Static_assert(1 % 0);\nint f(void);",
+         "E_TYPE_INVALID", "modulo by zero in constant expression"),
+        ("assert_shift_ub", "_Static_assert(1 << 64);\nint f(void);",
+         "E_TYPE_INVALID",
+         "shift count is out of range in constant expression"),
+        ("assert_unknown_id", "_Static_assert(unknown_name);\nint f(void);",
+         "E_TYPE_INVALID",
+         "unknown enum constant 'unknown_name' in constant expression"),
+        ("assert_forward_enum",
+         "_Static_assert(fwd_a == 1);\nenum fwd_e { fwd_a = 1 };\n"
+         "int f(void);", "E_TYPE_INVALID",
+         "unknown enum constant 'fwd_a' in constant expression"),
+        ("assert_undefined_macro_for_if",
+         "_Static_assert(UNDEFINED_COND);\nint f(void);", "E_TYPE_INVALID",
+         "unknown enum constant 'UNDEFINED_COND' in constant expression"),
+        ("assert_defined_operator",
+         "_Static_assert(defined(FOO));\nint f(void);", "E_TYPE_INVALID",
+         "unknown enum constant 'defined' in constant expression"),
+        ("assert_sizeof_expr", "_Static_assert(sizeof(1) == 4);\n"
+         "int f(void);", "E_UNSUPPORTED", "sizeof of expressions"),
+        ("assert_cast_nonint", "_Static_assert((float)1);\nint f(void);",
+         "E_UNSUPPORTED", "casts to non-integer types"),
+        ("assert_missing_lparen", "_Static_assert 1;\nint f(void);",
+         "FORMAT", "expected '(' after static assertion"),
+        ("assert_missing_rparen", "_Static_assert(1;\nint f(void);",
+         "FORMAT", "expected ')' or ',' after static assertion condition"),
+        ("assert_missing_semicolon", "_Static_assert(1)\nint f(void);",
+         "FORMAT", "expected ';' after static assertion"),
+        ("assert_empty_parens", "_Static_assert();\nint f(void);",
+         "FORMAT",
+         "expected integer constant expression in static assertion"),
+        ("assert_comma_no_message", "_Static_assert(1,);\nint f(void);",
+         "FORMAT", "expected string literal message in static assertion"),
+        ("assert_nonstring_message", "_Static_assert(1, 5);\nint f(void);",
+         "FORMAT", "expected string literal message in static assertion"),
+        ("assert_trailing_condition", "_Static_assert(1 2);\nint f(void);",
+         "FORMAT",
+         "expected ')' or ',' after static assertion condition"),
+        ("assert_trailing_message",
+         "_Static_assert(1, \"msg\" 5);\nint f(void);", "FORMAT",
+         "expected ')' after static assertion message"),
+        ("assert_unterminated_message",
+         "_Static_assert(1, \"unterminated);\nint f(void);", "FORMAT",
+         "unterminated string literal in static assertion message"),
+        ("assert_bad_escape_message",
+         "_Static_assert(1, \"bad\\q\");\nint f(void);", "FORMAT",
+         "invalid escape in static assertion message string literal"),
+        ("assert_struct_body",
+         "struct s { _Static_assert(1, \"x\"); int x; };\nint f(void);",
+         "E_UNSUPPORTED",
+         "static assertions are only supported at file scope in bindgen"),
+        ("assert_union_body",
+         "union u { _Static_assert(1); int x; };\nint f(void);",
+         "E_UNSUPPORTED",
+         "static assertions are only supported at file scope in bindgen"),
+        ("assert_param_list", "int f(_Static_assert(1));\nint g(void);",
+         "E_UNSUPPORTED",
+         "static assertions are only supported at file scope in bindgen"),
+        ("assert_enum_body",
+         "enum e { _Static_assert(1), a };\nint f(void);",
+         "E_UNSUPPORTED",
+         "static assertions are only supported at file scope in bindgen"),
+        ("assert_c23_struct_body",
+         "struct s { static_assert(1); int x; };\nint f(void);",
+         "E_UNSUPPORTED",
+         "static assertions are only supported at file scope in bindgen"),
+    ]
+    for name, header_text, code, needle in cases:
+        header = TMP / f"neg_{name}.h"
+        header.write_text(header_text)
+        out = TMP / f"neg_{name}.anlbind"
+        p = bindgen(header, out)
+        if p.returncode != 1:
+            fail(f"bindgen static_assert negative {name}: expected exit 1",
+                 p)
+        err = p.stderr.decode("utf-8", "replace")
+        if code not in err or needle not in err:
+            fail(f"bindgen static_assert negative {name}: missing "
+                 f"{code}/{needle}", p)
+        if out.exists():
+            fail(f"bindgen static_assert negative {name}: wrote output on "
+                 "rejection")
+        NEG_COUNT += 1
+
+
 def expect_rejections():
     global NEG_COUNT
     cases = [
@@ -5826,6 +6173,7 @@ try:
     expect_sizeof()
     expect_casts()
     expect_conditionals()
+    expect_static_asserts()
     expect_rejections()
 finally:
     shutil.rmtree(TMP, ignore_errors=True)

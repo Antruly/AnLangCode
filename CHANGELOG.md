@@ -11,6 +11,48 @@ conventional commit subjects.
 
 ### Added
 
+- Support file-scope `_Static_assert` and C23 `static_assert` declarations in
+  bindgen (`src/ffi/bindgen.c`, `include/anlangc/bindgen.h`,
+  `tests/bindgen_smoke.py`, `make bindgen-test` / `BINDGEN_OK`): `anlangc
+  bindgen` now accepts `_Static_assert ( constant-expression ) ;` and
+  `_Static_assert ( constant-expression , "message" ) ;` (plus C23
+  `static_assert(...)`) at file scope and emits nothing into `.anlbind`, so
+  headers without assertions keep byte-identical output. Conditions are
+  evaluated at their declaration position with the existing bounded integer
+  constant-expression evaluator (like enum values/array lengths: bounded
+  `sizeof(TYPE)`, integer casts, active object-like integer macros and
+  previously declared enum constants are available; forward/unknown references,
+  division/modulo by zero, bad shifts, unsupported `sizeof`/cast forms and
+  non-baseline targets are stable diagnostics; `#if 0` inactive-branch
+  assertions are skipped without evaluation or diagnostics). The optional
+  message must be one or more adjacent plain `"..."` string literals (escapes
+  validated but not decoded); non-string/empty-after-comma, unterminated or
+  invalid-escape messages and malformed syntax (missing `(`, `)`, `;`, empty
+  parens, trailing tokens) are stable `FORMAT`/`E_UNSUPPORTED` diagnostics with
+  messages `expected '(' after static assertion`, `expected ')' or ',' after
+  static assertion condition`, `expected ')' after static assertion
+  condition`, `expected ')' after static assertion message`, `expected ';'
+  after static assertion`, `expected string literal message in static
+  assertion`, `unterminated string literal in static assertion message`, and
+  `invalid escape in static assertion message string literal`. A zero
+  condition is rejected as `E_TYPE_INVALID` with `static assertion failed in
+  bindgen constant expression` (with a non-empty message appended as `: msg`,
+  raw contents kept, non-printable bytes replaced by `?`, truncated to 64
+  bytes) anchored at the `_Static_assert`/`static_assert` keyword span and no
+  output is written; non-zero conditions pass. `_Static_assert`/`static_assert`
+  inside struct/union/enum bodies or parameter lists is rejected as
+  `E_UNSUPPORTED` (`static assertions are only supported at file scope in
+  bindgen`). Tests cover positives (messages/adjacent concatenation/escapes,
+  `sizeof` with layout, macros, casts, enum constants, multiple assertions,
+  `#ifdef`/`#if 1` active branches, `#if 0` skipped false assertions/missing
+  includes, C23 spelling, real clang-compiled library dynamic/static two-backend
+  parity, byte-identical output without assertions), failure diagnostics
+  anchored at the keyword, deterministic 64-byte message truncation, and the
+  negative matrix. `docs/C_FFI.md` §2.1/§9, `docs/ANLBIND_FORMAT.md` §3,
+  `docs/AI_TOOLING.md`, `docs/LANGUAGE_COMPLETION.md` (`abi`),
+  `BACKLOG_AUDIT.md` (BA-004), `.claude/skills`, `include/anlangc/bindgen.h`,
+  and `tests/docs_drift_smoke.py` are synchronized.
+
 - Support explicit include search directories for angle-bracket `#include`
   in bindgen (`src/ffi/bindgen.c`, `src/main.c`, `include/anlangc/bindgen.h`,
   `tests/bindgen_smoke.py`, `make bindgen-test` / `BINDGEN_OK`): `anlangc

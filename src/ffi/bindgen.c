@@ -28,6 +28,8 @@ typedef struct bg_token {
   size_t end;
 } bg_token;
 
+static bool bg_is_static_assert_tok(const bg_token *t);
+
 typedef enum bg_type_kind {
   BG_TYPE_SCALAR = 0,
   BG_TYPE_VOID,
@@ -2671,6 +2673,11 @@ static bool bg_parse_type_spec_impl(bg_parser *p, bg_type *out,
     const bg_token *t = &p->tok;
     if (t->kind != BG_TOK_IDENT) {
       break;
+    }
+    if (bg_is_static_assert_tok(t)) {
+      return bg_fail(p, t->start, t->end, ANL_DIAG_UNSUPPORTED,
+                     "static assertions are only supported at file scope in "
+                     "bindgen");
     }
     if (bg_tok_is(t, "const")) {
       qual_const = true;
@@ -6052,6 +6059,11 @@ static bool bg_parse_enum_body(bg_parser *p, bg_named *entry,
       bg_advance(p);
       break;
     }
+    if (bg_is_static_assert_tok(&p->tok)) {
+      return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_UNSUPPORTED,
+                     "static assertions are only supported at file scope in "
+                     "bindgen");
+    }
     if (p->tok.kind != BG_TOK_IDENT) {
       return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
                      "expected enum constant name");
@@ -6549,7 +6561,284 @@ static bool bg_parse_global_declaration(bg_parser *p, bg_type base,
   }
 }
 
+/* File-scope `_Static_assert(...)` / C23 `static_assert(...)` declarations
+ * are parsed and evaluated with the same bounded integer constant-expression
+ * evaluator used by enum values and array lengths. Accepted assertions emit
+ * nothing into `.anlbind`; failed conditions are stable `E_TYPE_INVALID`
+ * diagnostics anchored at the keyword span. The optional message must be a
+ * plain `"..."` string literal (adjacent string literals are concatenated);
+ * escapes are validated but not decoded, and the raw contents included in a
+ * failure diagnostic are sanitized to printable ASCII and truncated. */
+
+#define BG_STATIC_ASSERT_MSG_MAX 64u
+
+static bool bg_is_static_assert_tok(const bg_token *t) {
+  if (t->kind != BG_TOK_IDENT) {
+    return false;
+  }
+  const size_t lit_n = strlen("_Static_assert");
+  const size_t c23_n = strlen("static_assert");
+  return (t->len == lit_n && memcmp(t->text, "_Static_assert", lit_n) == 0) ||
+         (t->len == c23_n && memcmp(t->text, "static_assert", c23_n) == 0);
+}
+
+static bool bg_is_hex_digit_char(char c) {
+  return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+         (c >= 'A' && c <= 'F');
+}
+
+/* Validates a backslash escape starting at `*i_io` and advances past it. */
+static bool bg_skip_static_assert_escape(const char *s, size_t n,
+                                         size_t *i_io) {
+  size_t i = *i_io;
+  if (i + 1u >= n) {
+    return false;
+  }
+  const char e = s[i + 1u];
+  if (e == '\n' || e == '\r') {
+    return false;
+  }
+  if (e == '\\' || e == '\'' || e == '"' || e == '?' || e == 'a' ||
+      e == 'b' || e == 'f' || e == 'n' || e == 'r' || e == 't' ||
+      e == 'v') {
+    *i_io = i + 2u;
+    return true;
+  }
+  if (e >= '0' && e <= '7') {
+    size_t j = i + 1u;
+    unsigned digits = 0u;
+    while (j < n && digits < 3u && s[j] >= '0' && s[j] <= '7') {
+      j += 1u;
+      digits += 1u;
+    }
+    *i_io = j;
+    return true;
+  }
+  if (e == 'x') {
+    size_t j = i + 2u;
+    const size_t start = j;
+    while (j < n && bg_is_hex_digit_char(s[j])) {
+      j += 1u;
+    }
+    if (j == start) {
+      return false;
+    }
+    *i_io = j;
+    return true;
+  }
+  if (e == 'u' || e == 'U') {
+    const size_t need = e == 'u' ? 4u : 8u;
+    size_t j = i + 2u;
+    for (size_t k = 0u; k < need; ++k) {
+      if (j >= n || !bg_is_hex_digit_char(s[j])) {
+        return false;
+      }
+      j += 1u;
+    }
+    *i_io = j;
+    return true;
+  }
+  return false;
+}
+
+static bool bg_skip_blanks_and_comments(bg_parser *p, size_t *pos_io) {
+  const char *s = p->src;
+  const size_t n = p->len;
+  size_t i = *pos_io;
+  for (;;) {
+    while (i < n) {
+      const char c = s[i];
+      if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' ||
+          c == '\v') {
+        i += 1u;
+      } else {
+        break;
+      }
+    }
+    if (i + 1u < n && s[i] == '/' && s[i + 1u] == '/') {
+      i += 2u;
+      while (i < n && s[i] != '\n') {
+        i += 1u;
+      }
+      continue;
+    }
+    if (i + 1u < n && s[i] == '/' && s[i + 1u] == '*') {
+      const size_t start = i;
+      i += 2u;
+      bool closed = false;
+      while (i + 1u < n) {
+        if (s[i] == '*' && s[i + 1u] == '/') {
+          i += 2u;
+          closed = true;
+          break;
+        }
+        i += 1u;
+      }
+      if (!closed) {
+        return bg_fail(p, start, n, ANL_DIAG_FORMAT,
+                       "unterminated C comment");
+      }
+      continue;
+    }
+    break;
+  }
+  *pos_io = i;
+  return true;
+}
+
+static bool bg_parse_static_assert_message(bg_parser *p, char *msg,
+                                           size_t *msg_len_out) {
+  if (p->tok.kind == BG_TOK_EOF || !bg_is_punct(&p->tok, '"')) {
+    return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
+                   "expected string literal message in static assertion");
+  }
+  const char *s = p->src;
+  const size_t n = p->len;
+  size_t scan = p->tok.start;
+  size_t msg_len = 0u;
+  for (;;) {
+    const size_t lit_start = scan;
+    if (scan >= n || s[scan] != '"') {
+      return bg_fail(p, scan, scan < n ? scan + 1u : n, ANL_DIAG_FORMAT,
+                     "expected string literal message in static assertion");
+    }
+    scan += 1u;
+    bool closed = false;
+    while (scan < n) {
+      const unsigned char c = (unsigned char)s[scan];
+      if (c == '\n' || c == '\r') {
+        break;
+      }
+      if (c == '\\') {
+        size_t next = scan;
+        if (!bg_skip_static_assert_escape(s, n, &next)) {
+          const size_t end = scan + 2u <= n ? scan + 2u : n;
+          return bg_fail(p, scan, end, ANL_DIAG_FORMAT,
+                         "invalid escape in static assertion message string "
+                         "literal");
+        }
+        for (size_t k = scan; k < next && msg_len < BG_STATIC_ASSERT_MSG_MAX;
+             ++k) {
+          const unsigned char bc = (unsigned char)s[k];
+          msg[msg_len++] =
+              (bc >= 0x20u && bc < 0x7fu) ? (char)bc : '?';
+        }
+        scan = next;
+        continue;
+      }
+      if (c == '"') {
+        closed = true;
+        scan += 1u;
+        break;
+      }
+      if (msg_len < BG_STATIC_ASSERT_MSG_MAX) {
+        msg[msg_len++] =
+            (c >= 0x20u && c < 0x7fu) ? (char)c : '?';
+      }
+      scan += 1u;
+    }
+    if (!closed) {
+      return bg_fail(p, lit_start, scan < n ? scan + 1u : n,
+                     ANL_DIAG_FORMAT,
+                     "unterminated string literal in static assertion "
+                     "message");
+    }
+    size_t after = scan;
+    if (!bg_skip_blanks_and_comments(p, &after)) {
+      return false;
+    }
+    if (after < n && s[after] == '"') {
+      scan = after;
+      continue;
+    }
+    scan = after;
+    break;
+  }
+  p->pos = scan;
+  p->has_peek = false;
+  p->tok = bg_lex(p);
+  if (p->failed) {
+    return false;
+  }
+  *msg_len_out = msg_len;
+  return true;
+}
+
+static bool bg_parse_static_assert(bg_parser *p) {
+  const bg_token kw = p->tok;
+  bg_advance(p);
+  if (p->failed) {
+    return false;
+  }
+  if (!bg_is_punct(&p->tok, '(')) {
+    return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
+                   "expected '(' after static assertion");
+  }
+  bg_advance(p);
+  if (p->failed) {
+    return false;
+  }
+  const size_t expr_start = p->tok.start;
+  bg_cval cond;
+  size_t expr_end = 0;
+  if (!bg_parse_const_expr(p, "static assertion", expr_start, &cond,
+                           &expr_end)) {
+    return false;
+  }
+  char msg[BG_STATIC_ASSERT_MSG_MAX];
+  size_t msg_len = 0u;
+  bool has_message = false;
+  if (bg_is_punct(&p->tok, ',')) {
+    bg_advance(p);
+    if (p->failed) {
+      return false;
+    }
+    if (!bg_parse_static_assert_message(p, msg, &msg_len)) {
+      return false;
+    }
+    has_message = true;
+  }
+  if (!bg_is_punct(&p->tok, ')')) {
+    if (has_message) {
+      return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
+                     "expected ')' after static assertion message");
+    }
+    if (p->tok.kind == BG_TOK_EOF) {
+      return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
+                     "expected ')' after static assertion condition");
+    }
+    return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
+                   "expected ')' or ',' after static assertion condition");
+  }
+  bg_advance(p);
+  if (p->failed) {
+    return false;
+  }
+  if (!bg_is_punct(&p->tok, ';')) {
+    return bg_fail(p, p->tok.start, p->tok.end, ANL_DIAG_FORMAT,
+                   "expected ';' after static assertion");
+  }
+  bg_advance(p);
+  if (p->failed) {
+    return false;
+  }
+  if (!bg_cexpr_nonzero(cond)) {
+    if (has_message && msg_len > 0u) {
+      return bg_fail(p, kw.start, kw.end, ANL_DIAG_TYPE_INVALID,
+                     "static assertion failed in bindgen constant expression: "
+                     "%.*s",
+                     (int)msg_len, msg);
+    }
+    return bg_fail(p, kw.start, kw.end, ANL_DIAG_TYPE_INVALID,
+                   "static assertion failed in bindgen constant expression");
+  }
+  return true;
+}
+
 static bool bg_parse_declaration(bg_parser *p) {
+  if (bg_is_static_assert_tok(&p->tok)) {
+    return bg_parse_static_assert(p);
+  }
   while (bg_tok_is(&p->tok, "extern")) {
     bg_advance(p);
   }

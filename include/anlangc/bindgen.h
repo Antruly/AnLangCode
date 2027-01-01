@@ -77,7 +77,23 @@ typedef struct anl_bindgen_options {
  * `casts are not supported in bindgen constant expressions`, and
  * non-integer/pointer/aggregate/array/void/function targets, incomplete or
  * unknown enum types, and non-baseline targets are rejected with diagnostics.
- * General macro expansion and system headers remain unsupported.
+ * File-scope `_Static_assert(...)` and C23 `static_assert(...)` declarations
+ * are accepted and emit nothing into `.anlbind`: the condition is evaluated
+ * with the same bounded integer constant-expression evaluator used for enum
+ * values and array lengths at the declaration's source position (so `sizeof`,
+ * integer casts, active object-like integer macros and previously declared
+ * enum constants are visible, while forward/unknown references and UB are
+ * stable diagnostics; conditions inside `#if 0` are skipped). The optional
+ * message must be one or more adjacent plain `"..."` string literals (escapes
+ * are validated but not decoded; other message tokens are `FORMAT` errors). A
+ * zero condition is `E_TYPE_INVALID` (`static assertion failed in bindgen
+ * constant expression`, with the optional message's raw contents sanitized
+ * to printable ASCII and truncated to 64 bytes when present) anchored at the
+ * `_Static_assert`/`static_assert` keyword span; non-zero conditions emit
+ * nothing. `_Static_assert`/`static_assert` in struct/union/enum bodies or
+ * parameter lists is rejected as `E_UNSUPPORTED` (`static assertions are only
+ * supported at file scope in bindgen`). General macro expansion and system
+ * headers remain unsupported.
  */
 anl_status anl_bindgen_header(anl_arena *arena, const char *source,
                               size_t length,
