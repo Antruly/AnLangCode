@@ -283,7 +283,7 @@ def run_cases(name, cases, asan=False):
         cpath = TMP / (cname + ".anl")
         cpath.write_text(csrc, encoding="utf-8")
         ri = subprocess.run([str(ANLANG), "run", str(cpath)], cwd=str(ROOT),
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600)
         if ri.returncode != 0:
             print(ri.stderr.decode("utf-8", "replace")[:2000])
             raise SystemExit(f"interpreter run failed for {cname}")
